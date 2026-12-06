@@ -20,15 +20,22 @@ export type DownloadStatus = {
 };
 
 function getApiBase(): string {
-  const configured =
+  const configured = String(
     Constants.expoConfig?.extra?.apiBaseUrl ||
     process.env.EXPO_PUBLIC_API_BASE_URL ||
-    (Platform.OS === "android" ? "http://10.0.2.2:3000" : "http://localhost:3000");
-  return String(configured).replace(/\/$/, "");
+    "",
+  ).trim();
+  if (configured) return configured.replace(/\/$/, "");
+  if (__DEV__) return Platform.OS === "android" ? "http://10.0.2.2:3000" : "http://localhost:3000";
+  return "";
 }
 
 async function requestJson<T>(path: string, body?: object): Promise<T> {
-  const response = await fetch(`${getApiBase()}${path}`, {
+  const apiBase = getApiBase();
+  if (!apiBase) {
+    throw new Error("خدمة التنزيل غير مهيأة لهذا الإصدار. يلزم إعداد عنوان خادم HTTPS ثم بناء التطبيق من جديد.");
+  }
+  const response = await fetch(`${apiBase}${path}`, {
     method: body ? "POST" : "GET",
     headers: body ? { "Content-Type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
