@@ -14,7 +14,7 @@ jobs:
     name: Generate, build, and publish standalone Android APK
     runs-on: ubuntu-latest
     env:
-      EXPO_PUBLIC_API_BASE_URL: ${{ vars.EXPO_PUBLIC_API_BASE_URL }}
+      EXPO_PUBLIC_API_BASE_URL: ${{ vars.EXPO_PUBLIC_API_BASE_URL || 'https://awadload-4jtptf7c.manus.space' }}
     steps:
       - name: Check out source
         uses: actions/checkout@v6
@@ -72,4 +72,4 @@ jobs:
           body: |
             Standalone release APK built from commit ${{ github.sha }}.
             The APK asset is named Awwad.Apk. The JavaScript application bundle is embedded; Metro is not required.
-            Set the repository Actions variable EXPO_PUBLIC_API_BASE_URL to a reachable HTTPS backend that runs yt-dlp and FFmpeg for video downloads on a physical phone.
+            Default API: https://awadload-4jtptf7c.manus.space. Override with the repository Actions variable EXPO_PUBLIC_API_BASE_URL if needed.

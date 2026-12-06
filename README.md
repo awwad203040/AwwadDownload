@@ -12,14 +12,14 @@
 
 ## إعداد الخادم قبل التنزيل على هاتف حقيقي
 
-يحتاج التطبيق إلى Backend منشور يمكن للهاتف الوصول إليه. من دون عنوان API فعلي، قد يفتح التطبيق لكن لن يعمل فحص الرابط أو تنزيل الفيديو على هاتف حقيقي. يجب أن يوفّر الخادم مسارات التطبيق (`/api/video/info` و`/api/downloads`) وأن يحتوي Python مع `yt-dlp` وFFmpeg.
+الخادم الافتراضي منشور على `https://awadload-4jtptf7c.manus.space`، ويُضمّن عنوانه تلقائيًا في APK الذي يبنيه GitHub Actions. تحققت استجابة `/api/health` عبر HTTPS. يحتاج الخادم إلى Python مع `yt-dlp` وFFmpeg، ويوفر مسارات التطبيق (`/api/video/info` و`/api/downloads`).
 
-في GitHub افتح **Settings → Secrets and variables → Actions → Variables → New repository variable**، وأنشئ:
+لا تحتاج عادةً إلى إنشاء متغير GitHub. إذا استبدلت الخادم، افتح **Settings → Secrets and variables → Actions → Variables → New repository variable** وأنشئ متغيرًا لتجاوز العنوان الافتراضي:
 
 - الاسم: `EXPO_PUBLIC_API_BASE_URL`
-- القيمة: عنوان HTTPS عام للخادم الفعلي، مثل `https://api.example.com` (استبدل المثال بعنوان خادمك؛ لا تستخدم عنوان المحاكي)
+- القيمة: عنوان HTTPS عام لخادمك البديل (لا تستخدم عنوان المحاكي على هاتف حقيقي)
 
-ثم أعد تشغيل سير العمل من تبويب **Actions** أو ادفع تحديثًا إلى `main`. العنوان الافتراضي `10.0.2.2` مخصص لمحاكي Android وليس هاتفًا حقيقيًا. راجع [`BACKEND_AND_APK_AR.md`](./BACKEND_AND_APK_AR.md) للتفاصيل.
+ثم أعد تشغيل سير العمل من تبويب **Actions** أو ادفع تحديثًا إلى `main`. راجع [`BACKEND_AND_APK_AR.md`](./BACKEND_AND_APK_AR.md) لمتطلبات الخادم وحدوده.
 
 ## ملاحظات
 
