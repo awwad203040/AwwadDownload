@@ -76,10 +76,14 @@ export default function HomeScreen() {
       let mediaAssetId: string | undefined;
       let galleryNote = "";
       try {
-        const permission = await MediaLibrary.requestPermissionsAsync(true, ["video"]);
-        if (permission.granted) mediaAssetId = (await MediaLibrary.createAssetAsync(saved.uri)).id;
-        else galleryNote = " (حُفظ داخل التطبيق؛ لم يُمنح إذن المعرض)";
-      } catch { galleryNote = " (حُفظ داخل التطبيق، وتعذر نسخه إلى المعرض)"; }
+        let permission = await MediaLibrary.getPermissionsAsync(false, ["video"]);
+        if (!permission.granted) permission = await MediaLibrary.requestPermissionsAsync(false, ["video"]);
+        if (!permission.granted) throw new Error("لم يُمنح إذن إضافة الفيديو إلى المعرض.");
+        mediaAssetId = (await MediaLibrary.createAssetAsync(saved.uri)).id;
+      } catch (galleryError) {
+        const reason = galleryError instanceof Error ? galleryError.message : "تعذر نسخ الملف";
+        galleryNote = ` — تعذر حفظه في المعرض (${reason}). ستجده داخل التطبيق ويمكنك إعادة المحاولة من السجل.`;
+      }
       await updateDownload(started.id, { state: "completed", progress: 100, localUri: saved.uri, mediaAssetId });
       setProgress(100); setStatusText(`اكتمل التنزيل${galleryNote}`);
     } catch (error) {

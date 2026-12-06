@@ -16,6 +16,7 @@ export type DownloadRecord = {
   progress: number;
   localUri?: string;
   mediaAssetId?: string;
+  galleryError?: string;
   error?: string;
 };
 
