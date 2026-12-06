@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Generate, build, and publish Android APK
+    name: Generate, build, and publish standalone Android APK
     runs-on: ubuntu-latest
     env:
       EXPO_PUBLIC_API_BASE_URL: ${{ vars.EXPO_PUBLIC_API_BASE_URL }}
@@ -39,24 +39,34 @@ jobs:
       - name: Install JavaScript dependencies
         run: pnpm install --frozen-lockfile
 
-      # Expo CLI generates Android Gradle files on this runner only; no Expo account,
-      # EAS token, or Expo cloud build is used.
+      # Generates Android Gradle files on this runner; no Expo account, EAS token,
+      # or Expo cloud build is used.
       - name: Generate native Android project
         run: pnpm exec expo prebuild --platform android --no-install
 
-      - name: Build debug APK with Gradle
+      - name: Build standalone release APK with Gradle
         run: |
           chmod +x android/gradlew
           cd android
-          ./gradlew assembleDebug
+          ./gradlew assembleRelease
+
+      - name: Verify embedded JavaScript bundle
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          test -s "$APK"
+          unzip -l "$APK" | grep -q 'assets/index.android.bundle' || {
+            echo 'Release APK is missing the embedded JavaScript bundle.' >&2
+            exit 1
+          }
 
       - name: Publish APK as a GitHub Release asset
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-build-${{ github.run_number }}
-          name: AwwadDownload APK build ${{ github.run_number }}
+          name: AwwadDownload standalone APK build ${{ github.run_number }}
           target_commitish: ${{ github.sha }}
-          files: android/app/build/outputs/apk/debug/app-debug.apk
+          files: android/app/build/outputs/apk/release/app-release.apk
           body: |
-            Debug APK built automatically from commit ${{ github.sha }}.
-            This is a test build; configure the repository Actions variable EXPO_PUBLIC_API_BASE_URL to your reachable HTTPS backend before building for a real phone.
+            Standalone release APK built from commit ${{ github.sha }}.
+            The JavaScript application bundle is embedded; Metro is not required.
+            Set the repository Actions variable EXPO_PUBLIC_API_BASE_URL to a reachable HTTPS backend for video downloads on a physical phone.
