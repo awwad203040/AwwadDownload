@@ -3,7 +3,7 @@ import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, Text
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as FileSystem from "expo-file-system/legacy";
-import * as MediaLibrary from "expo-media-library";
+import * as MediaLibrary from "expo-media-library/legacy";
 import { useShareIntentContext } from "expo-share-intent";
 import { ScreenContainer } from "@/components/screen-container";
 import { addDownload, loadDownloadHistory, updateDownload, type DownloadRecord } from "@/lib/download-history";
