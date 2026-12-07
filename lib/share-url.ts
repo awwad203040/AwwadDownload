@@ -1,11 +1,12 @@
-export type VideoPlatform = "YouTube" | "Instagram" | "Facebook" | "X";
+export type VideoPlatform = string;
 
-const PLATFORM_HOSTS: Record<VideoPlatform, string[]> = {
-  YouTube: ["youtube.com", "youtu.be", "youtube-nocookie.com"],
-  Instagram: ["instagram.com"],
-  Facebook: ["facebook.com", "fb.watch"],
-  X: ["x.com", "twitter.com"],
-};
+const PLATFORM_HOSTS: Array<[string, string[]]> = [
+  ["YouTube", ["youtube.com", "youtu.be", "youtube-nocookie.com"]],
+  ["TikTok", ["tiktok.com", "tiktokv.com", "douyin.com"]],
+  ["Instagram", ["instagram.com"]],
+  ["Facebook", ["facebook.com", "fb.watch"]],
+  ["X", ["x.com", "twitter.com"]],
+];
 
 export function extractUrlFromText(text?: string | null): string | null {
   if (!text) return null;
@@ -17,22 +18,26 @@ export function extractUrlFromText(text?: string | null): string | null {
 export function classifyVideoUrl(raw: string): VideoPlatform | null {
   try {
     const parsed = new URL(raw.trim());
-    if (!/^https?:$/.test(parsed.protocol)) return null;
-    const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
-    return (Object.entries(PLATFORM_HOSTS) as [VideoPlatform, string[]][]).find(
-      ([, domains]) => domains.some((domain) => host === domain || host.endsWith(`.${domain}`)),
-    )?.[0] ?? null;
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || !parsed.hostname) return null;
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
+    const known = PLATFORM_HOSTS.find(([, domains]) =>
+      domains.some((domain) => host === domain || host.endsWith(`.${domain}`)),
+    );
+    return known?.[0] ?? "منصة أخرى";
   } catch {
     return null;
   }
 }
 
 export function getPlatformGlyph(platform: VideoPlatform | null): string {
-  switch (platform) {
-    case "YouTube": return "play-circle";
-    case "Instagram": return "camera-outline";
-    case "Facebook": return "facebook";
-    case "X": return "alpha-x-circle";
+  switch (platform?.toLowerCase()) {
+    case "youtube": return "play-circle";
+    case "tiktok": return "music-note";
+    case "instagram": return "camera-outline";
+    case "facebook": return "facebook";
+    case "x":
+    case "twitter": return "alpha-x-circle";
+    case "twitch": return "twitch";
     default: return "link-variant";
   }
 }

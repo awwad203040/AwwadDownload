@@ -4,9 +4,10 @@ import { existsSync, mkdirSync, statSync } from "fs";
 import { readdir, stat, unlink } from "fs/promises";
 import path from "path";
 import os from "os";
+import { isIP } from "net";
 import type { Express, Request, Response } from "express";
 
-const ALLOWED_HOSTS = ["youtube.com", "youtu.be", "youtube-nocookie.com", "instagram.com", "facebook.com", "fb.watch", "x.com", "twitter.com"];
+const EXTRACTOR_VALIDATOR = path.resolve(process.env.AWAD_EXTRACTOR_VALIDATOR ?? path.join(process.cwd(), "backend", "validate_url.py"));
 const JOB_TTL_MS = 60 * 60 * 1000;
 const MAX_ACTIVE_JOBS = 2;
 const MAX_VIDEO_SECONDS = 20 * 60;
@@ -31,9 +32,9 @@ function validUrl(raw: unknown): URL | null {
   if (typeof raw !== "string" || raw.length > 2048) return null;
   try {
     const url = new URL(raw);
-    const host = url.hostname.toLowerCase().replace(/^www\./, "");
-    if (url.protocol !== "https:" || url.username || url.password) return null;
-    if (!ALLOWED_HOSTS.some((domain) => host === domain || host.endsWith(`.${domain}`))) return null;
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+    if (url.protocol !== "https:" || url.username || url.password || (url.port && url.port !== "443")) return null;
+    if (isIP(host) || host === "localhost" || /\.(?:localhost|local|internal|lan|home|test)$/.test(host)) return null;
     return url;
   } catch { return null; }
 }
@@ -55,7 +56,7 @@ function friendlyError(stderr: string): string {
   if (/private|members.only|subscriber|login required|sign in to confirm|age.restricted/.test(text)) {
     return "يبدو أن الفيديو خاص أو يتطلب تسجيل الدخول. لا يستطيع عواد تحميل تنزيل هذا المحتوى.";
   }
-  if (/unsupported url/.test(text)) return "الرابط غير مدعوم. استخدم رابطًا مباشرًا من YouTube أو Instagram أو Facebook أو X.";
+  if (/unsupported url/.test(text)) return "الرابط لا يطابق مستخرج فيديو مدعومًا حاليًا. استخدم رابطًا عامًا من منصة يدعمها yt-dlp.";
   if (/video unavailable|not available|has been removed|could not be found|404/.test(text)) {
     return "الفيديو غير متاح أو أزاله صاحبه. تحقق من الرابط وحاول مرة أخرى.";
   }
@@ -82,6 +83,31 @@ function runYtDlp(args: string[], timeoutMs = 35_000): Promise<{ stdout: string;
   });
 }
 
+function findSupportedExtractor(url: URL, timeoutMs = 12_000): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(PYTHON, [EXTRACTOR_VALIDATOR, url.toString()], { stdio: ["ignore", "pipe", "pipe"], shell: false });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, timeoutMs);
+    child.stdout.on("data", (chunk: Buffer) => { stdout = (stdout + chunk.toString()).slice(0, 32_000); });
+    child.stderr.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-10_000); });
+    child.on("error", (error) => { clearTimeout(timer); reject(error); });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (timedOut) { reject(new Error("yt-dlp extractor check timed out.")); return; }
+      if (code === 1) { resolve(null); return; }
+      if (code !== 0) { reject(new Error(stderr || `yt-dlp extractor check exited ${code}`)); return; }
+      try {
+        const result = JSON.parse(stdout) as { extractor_key?: unknown };
+        resolve(typeof result.extractor_key === "string" ? result.extractor_key : null);
+      } catch {
+        reject(new Error("yt-dlp returned an invalid extractor result."));
+      }
+    });
+  });
+}
+
 function getQualityOptions(formats: Array<{ height?: number | null; vcodec?: string; acodec?: string }> = []) {
   const heights = [...new Set(formats.filter((f) => f.vcodec !== "none" && f.height).map((f) => Number(f.height)))].sort((a, b) => b - a);
   const choices = [2160, 1440, 1080, 720, 480, 360].filter((height) => heights.some((available) => available >= height));
@@ -92,6 +118,23 @@ function qualitySelector(value: unknown): string {
   if (value === "best" || value === undefined) return "best";
   if (typeof value === "string" && /^(360|480|720|1080|1440|2160)$/.test(value)) return `best[height<=${value}][ext=mp4]/best[height<=${value}]/best`;
   throw new Error("الجودة المختارة غير صالحة.");
+}
+
+function platformLabel(url: URL, extractorKey: string): string {
+  const host = url.hostname.toLowerCase();
+  if (/tiktok|douyin/.test(host)) return "TikTok";
+  if (/youtube|youtu\.be/.test(host)) return "YouTube";
+  if (/instagram/.test(host)) return "Instagram";
+  if (/facebook|fb\.watch/.test(host)) return "Facebook";
+  if (/twitter|x\.com/.test(host)) return "X";
+  const key = extractorKey.replace(/(?:IE|Playlist|Tab)$/i, "");
+  const labels: Record<string, string> = {
+    youtube: "YouTube", tiktok: "TikTok", instagram: "Instagram", facebook: "Facebook",
+    twitter: "X", x: "X", vimeo: "Vimeo", twitch: "Twitch", reddit: "Reddit",
+    dailymotion: "Dailymotion", bilibili: "Bilibili", pinterest: "Pinterest",
+    snapchat: "Snapchat", linkedin: "LinkedIn", tumblr: "Tumblr",
+  };
+  return labels[key.toLowerCase()] ?? (key || "منصة أخرى");
 }
 
 async function cleanupOldFiles() {
@@ -109,15 +152,16 @@ export function registerDownloadRoutes(app: Express) {
   app.post("/api/video/info", async (req, res) => {
     if (rateLimited(req, res)) return;
     const url = validUrl(req.body?.url);
-    if (!url) return res.status(400).json({ message: "الرابط غير صالح أو خارج المنصات المدعومة. يُقبل HTTPS من YouTube وInstagram وFacebook وX فقط." });
+    if (!url) return res.status(400).json({ message: "أدخل رابط HTTPS عامًا صالحًا من منصة فيديو." });
     try {
+      const extractorKey = await findSupportedExtractor(url);
+      if (!extractorKey) return res.status(422).json({ message: "هذا الرابط لا يطابق مستخرج فيديو مدعومًا حاليًا. جرّب رابطًا عامًا من TikTok أو YouTube أو منصة يدعمها yt-dlp." });
       const { stdout } = await runYtDlp(["--dump-single-json", "--skip-download", "--no-playlist", "--no-warnings", "--no-cookies", "--no-cookies-from-browser", "--socket-timeout", "12", url.toString()]);
-      const metadata = JSON.parse(stdout) as { title?: string; duration?: number; formats?: Array<{ height?: number | null; vcodec?: string; acodec?: string }>; live_status?: string; webpage_url_domain?: string };
+      const metadata = JSON.parse(stdout) as { title?: string; duration?: number; formats?: Array<{ height?: number | null; vcodec?: string; acodec?: string }>; live_status?: string; extractor_key?: string; extractor?: string };
       if (metadata.live_status === "is_live" || (metadata.duration && metadata.duration > MAX_VIDEO_SECONDS)) {
         return res.status(422).json({ message: "يدعم التطبيق فيديوهات لا تتجاوز 20 دقيقة، ولا ينزّل البث المباشر." });
       }
-      const host = url.hostname.toLowerCase();
-      const platform = /youtube|youtu\.be/.test(host) ? "YouTube" : /instagram/.test(host) ? "Instagram" : /facebook|fb\.watch/.test(host) ? "Facebook" : "X";
+      const platform = platformLabel(url, metadata.extractor_key ?? metadata.extractor ?? extractorKey);
       return res.json({ title: metadata.title || "فيديو بدون عنوان", duration: metadata.duration ?? null, platform, qualities: getQualityOptions(metadata.formats) });
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
@@ -128,7 +172,11 @@ export function registerDownloadRoutes(app: Express) {
   app.post("/api/downloads", async (req, res) => {
     if (rateLimited(req, res)) return;
     const url = validUrl(req.body?.url);
-    if (!url) return res.status(400).json({ message: "الرابط غير صالح أو خارج المنصات المدعومة." });
+    if (!url) return res.status(400).json({ message: "أدخل رابط HTTPS عامًا صالحًا من منصة فيديو." });
+    let extractorKey: string | null;
+    try { extractorKey = await findSupportedExtractor(url); }
+    catch { return res.status(503).json({ message: "خدمة التعرّف على المنصة غير متاحة مؤقتًا. حاول لاحقًا." }); }
+    if (!extractorKey) return res.status(422).json({ message: "هذا الرابط لا يطابق مستخرج فيديو مدعومًا حاليًا. جرّب رابطًا عامًا من TikTok أو YouTube أو منصة يدعمها yt-dlp." });
     let format: string;
     try { format = qualitySelector(req.body?.quality); }
     catch (error) { return res.status(400).json({ message: error instanceof Error ? error.message : "جودة غير صالحة." }); }
