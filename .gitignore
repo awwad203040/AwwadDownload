@@ -8,6 +8,8 @@ node_modules/
 # Expo
 .expo/
 dist/
+dist-ota/
+release-ota/
 web-build/
 expo-env.d.ts
 

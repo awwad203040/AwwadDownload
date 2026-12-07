@@ -59,10 +59,21 @@ const publicRuntime = {
   apiBaseUrl: process.env.EXPO_PUBLIC_API_BASE_URL ?? "",
 };
 
+const updatesBaseUrl = (
+  process.env.EXPO_PUBLIC_API_BASE_URL ?? "https://awadload-4jtptf7c.manus.space"
+).replace(/\/+$/, "");
+
 const config: ExpoConfig = {
   name: env.appName,
   slug: env.appSlug,
   version: "1.0.0",
+  runtimeVersion: { policy: "fingerprint" },
+  updates: {
+    enabled: true,
+    url: `${updatesBaseUrl}/api/updates`,
+    checkAutomatically: "ON_LOAD",
+    fallbackToCacheTimeout: 0,
+  },
   extra: publicRuntime,
   orientation: "portrait",
   icon: "./assets/images/icon.png",
@@ -107,6 +118,7 @@ const config: ExpoConfig = {
   plugins: [
     "expo-asset",
     "expo-router",
+    "expo-updates",
     ["expo-share-intent", { androidIntentFilters: ["text/plain"] }],
     ["expo-media-library", { granularPermissions: ["video"], savePhotosPermission: "السماح لعواد تحميل بحفظ الفيديوهات في معرض الصور." }],
     "expo-sharing",

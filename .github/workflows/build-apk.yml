@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Generate, build, and publish standalone Android APK
+    name: Build APK and publish Android OTA update
     runs-on: ubuntu-latest
     env:
       EXPO_PUBLIC_API_BASE_URL: ${{ vars.EXPO_PUBLIC_API_BASE_URL || 'https://awadload-4jtptf7c.manus.space' }}
@@ -39,8 +39,27 @@ jobs:
       - name: Install JavaScript dependencies
         run: pnpm install --frozen-lockfile
 
-      # Generates Android Gradle files on this runner; no Expo account, EAS token,
-      # or Expo cloud build is used.
+      - name: Export Android OTA bundle
+        run: pnpm exec expo export --platform android --output-dir dist-ota
+
+      - name: Resolve Android runtime version
+        id: ota-runtime
+        shell: bash
+        run: |
+          runtime_version="$(pnpm exec expo-updates runtimeversion:resolve --platform android | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const value=JSON.parse(s.trim().split(/\r?\n/).at(-1)).runtimeVersion;if(!value)process.exit(1);console.log(value)})')"
+          test -n "$runtime_version"
+          echo "runtime_version=$runtime_version" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare OTA manifest and immutable release assets
+        env:
+          OTA_RELEASE_TAG: apk-build-${{ github.run_number }}
+          OTA_RUNTIME_VERSION: ${{ steps.ota-runtime.outputs.runtime_version }}
+          OTA_EXPORT_DIR: dist-ota
+          OTA_RELEASE_ASSET_DIR: release-ota
+        run: node scripts/build-ota-release.mjs
+
+      # Expo CLI generates Android Gradle files on this runner only; no Expo account,
+      # EAS token, EAS Update, or Expo cloud build is used.
       - name: Generate native Android project
         run: pnpm exec expo prebuild --platform android --no-install
 
@@ -62,14 +81,18 @@ jobs:
       - name: Rename APK release asset
         run: cp android/app/build/outputs/apk/release/app-release.apk Awwad.Apk
 
-      - name: Publish APK as a GitHub Release asset
+      - name: Publish APK and OTA assets as a GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-build-${{ github.run_number }}
-          name: AwwadDownload standalone APK build ${{ github.run_number }}
+          name: AwwadDownload build ${{ github.run_number }}
           target_commitish: ${{ github.sha }}
-          files: Awwad.Apk
+          files: |
+            Awwad.Apk
+            release-ota/*
           body: |
-            Standalone release APK built from commit ${{ github.sha }}.
-            The APK asset is named Awwad.Apk. The JavaScript application bundle is embedded; Metro is not required.
-            Default API: https://awadload-4jtptf7c.manus.space. Override with the repository Actions variable EXPO_PUBLIC_API_BASE_URL if needed.
+            Standalone APK and Android Expo Updates assets built from commit ${{ github.sha }}.
+            APK asset name: Awwad.Apk. Permanent download link: https://github.com/awwad203040/AwwadDownload/releases/latest/download/Awwad.Apk
+            OTA runtime version: ${{ steps.ota-runtime.outputs.runtime_version }}
+            OTA manifest and assets are served by the app's self-hosted API; EAS Update is not used.
+            Default API: https://awadload-4jtptf7c.manus.space. Override with EXPO_PUBLIC_API_BASE_URL if needed.
