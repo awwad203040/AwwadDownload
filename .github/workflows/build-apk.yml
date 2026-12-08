@@ -79,7 +79,7 @@ jobs:
           }
 
       - name: Rename APK release asset
-        run: cp android/app/build/outputs/apk/release/app-release.apk Awwad.Apk
+        run: cp android/app/build/outputs/apk/release/app-release.apk "Awwad Download.apk"
 
       - name: Publish APK and OTA assets as a GitHub Release
         uses: softprops/action-gh-release@v2
@@ -88,11 +88,11 @@ jobs:
           name: AwwadDownload build ${{ github.run_number }}
           target_commitish: ${{ github.sha }}
           files: |
-            Awwad.Apk
+            Awwad Download.apk
             release-ota/*
           body: |
             Standalone APK and Android Expo Updates assets built from commit ${{ github.sha }}.
-            APK asset name: Awwad.Apk. Permanent download link: https://github.com/awwad203040/AwwadDownload/releases/latest/download/Awwad.Apk
+            APK asset name: Awwad Download.apk. Permanent download link: https://awadload-4jtptf7c.manus.space/download/latest.apk
             OTA runtime version: ${{ steps.ota-runtime.outputs.runtime_version }}
             OTA manifest and assets are served by the app's self-hosted API; EAS Update is not used.
             Default API: https://awadload-4jtptf7c.manus.space. Override with EXPO_PUBLIC_API_BASE_URL if needed.
