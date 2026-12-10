@@ -24,6 +24,18 @@ describe("resolveFacebookShareUrl", () => {
     expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ method: "HEAD", redirect: "manual" });
   });
 
+  it("retries a share link when HEAD returns 200 but the page GET redirects", async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(ok())
+      .mockResolvedValueOnce(redirect("/reel/2467775464059666/"))
+      .mockResolvedValueOnce(ok());
+
+    const resolved = await resolveFacebookShareUrl(shareUrl, fetcher);
+
+    expect(resolved.pathname).toBe("/reel/2467775464059666/");
+    expect(fetcher.mock.calls[1]?.[1]).toMatchObject({ method: "GET", redirect: "manual" });
+  });
+
   it("supports servers that reject HEAD by retrying with a ranged GET", async () => {
     const fetcher = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(null, { status: 405 }))

@@ -58,7 +58,11 @@ export async function resolveFacebookShareUrl(
   let current = new URL(input);
   for (let redirects = 0; redirects < MAX_REDIRECTS; redirects += 1) {
     let response = await requestWithoutFollowingRedirects(current, "HEAD", fetcher);
-    if (response.status === 405 || response.status === 501) {
+    if (
+      response.status === 405 ||
+      response.status === 501 ||
+      (response.ok && isFacebookShareUrl(current))
+    ) {
       await discardBody(response);
       response = await requestWithoutFollowingRedirects(current, "GET", fetcher);
     }
@@ -79,6 +83,9 @@ export async function resolveFacebookShareUrl(
     await discardBody(response);
     if (!response.ok) {
       throw new Error(`Facebook share URL returned HTTP ${response.status}.`);
+    }
+    if (isFacebookShareUrl(current)) {
+      throw new Error("Facebook did not resolve the share link to a video URL.");
     }
     return current;
   }
