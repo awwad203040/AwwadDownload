@@ -1,11 +1,12 @@
 import { spawn, type ChildProcess } from "child_process";
 import { randomUUID } from "crypto";
-import { existsSync, mkdirSync, statSync } from "fs";
+import { existsSync, mkdirSync, readdirSync, statSync } from "fs";
 import { readdir, stat, unlink } from "fs/promises";
 import path from "path";
 import os from "os";
 import { isIP } from "net";
 import type { Express, Request, Response } from "express";
+import { resolveFacebookShareUrl } from "./facebook-share-url";
 
 const EXTRACTOR_VALIDATOR = path.resolve(process.env.AWAD_EXTRACTOR_VALIDATOR ?? path.join(process.cwd(), "backend", "validate_url.py"));
 const JOB_TTL_MS = 60 * 60 * 1000;
@@ -53,6 +54,9 @@ function rateLimited(req: Request, res: Response): boolean {
 
 function friendlyError(stderr: string): string {
   const text = stderr.toLowerCase();
+  if (/instagram|instagr\.am/.test(text) && /(login|sign in|checkpoint|challenge|authentication|http error (?:401|403|404|429)|login_required|empty media response|unable to extract|video info extraction failed)/.test(text)) {
+    return "إنستغرام رفض طلب التنزيل أو لم يرسل بيانات الفيديو إلى الخادم. لا يستخدم التطبيق تسجيل الدخول أو ملفات cookies؛ قد يتطلب هذا الرابط صلاحية دخول أو قد يحظر إنستغرام التنزيل من الخادم.";
+  }
   if (/private|members.only|subscriber|login required|sign in to confirm|age.restricted/.test(text)) {
     return "يبدو أن الفيديو خاص أو يتطلب تسجيل الدخول. لا يستطيع عواد تحميل تنزيل هذا المحتوى.";
   }
@@ -153,15 +157,21 @@ export function registerDownloadRoutes(app: Express) {
     if (rateLimited(req, res)) return;
     const url = validUrl(req.body?.url);
     if (!url) return res.status(400).json({ message: "أدخل رابط HTTPS عامًا صالحًا من منصة فيديو." });
+    let videoUrl: URL;
     try {
-      const extractorKey = await findSupportedExtractor(url);
+      videoUrl = await resolveFacebookShareUrl(url);
+    } catch {
+      return res.status(422).json({ message: "تعذّر تحويل رابط المشاركة إلى رابط فيديو مباشر. افتح الفيديو العام في Facebook وانسخ رابط Reel أو Video مباشرة." });
+    }
+    try {
+      const extractorKey = await findSupportedExtractor(videoUrl);
       if (!extractorKey) return res.status(422).json({ message: "هذا الرابط لا يطابق مستخرج فيديو مدعومًا حاليًا. جرّب رابطًا عامًا من TikTok أو YouTube أو منصة يدعمها yt-dlp." });
-      const { stdout } = await runYtDlp(["--dump-single-json", "--skip-download", "--no-playlist", "--no-warnings", "--no-cookies", "--no-cookies-from-browser", "--socket-timeout", "12", url.toString()]);
+      const { stdout } = await runYtDlp(["--js-runtimes", "node", "--dump-single-json", "--skip-download", "--no-playlist", "--no-warnings", "--no-cookies", "--no-cookies-from-browser", "--socket-timeout", "12", videoUrl.toString()]);
       const metadata = JSON.parse(stdout) as { title?: string; duration?: number; formats?: Array<{ height?: number | null; vcodec?: string; acodec?: string }>; live_status?: string; extractor_key?: string; extractor?: string };
       if (metadata.live_status === "is_live" || (metadata.duration && metadata.duration > MAX_VIDEO_SECONDS)) {
         return res.status(422).json({ message: "يدعم التطبيق فيديوهات لا تتجاوز 20 دقيقة، ولا ينزّل البث المباشر." });
       }
-      const platform = platformLabel(url, metadata.extractor_key ?? metadata.extractor ?? extractorKey);
+      const platform = platformLabel(videoUrl, metadata.extractor_key ?? metadata.extractor ?? extractorKey);
       return res.json({ title: metadata.title || "فيديو بدون عنوان", duration: metadata.duration ?? null, platform, qualities: getQualityOptions(metadata.formats) });
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
@@ -173,8 +183,14 @@ export function registerDownloadRoutes(app: Express) {
     if (rateLimited(req, res)) return;
     const url = validUrl(req.body?.url);
     if (!url) return res.status(400).json({ message: "أدخل رابط HTTPS عامًا صالحًا من منصة فيديو." });
+    let videoUrl: URL;
+    try {
+      videoUrl = await resolveFacebookShareUrl(url);
+    } catch {
+      return res.status(422).json({ message: "تعذّر تحويل رابط المشاركة إلى رابط فيديو مباشر. افتح الفيديو العام في Facebook وانسخ رابط Reel أو Video مباشرة." });
+    }
     let extractorKey: string | null;
-    try { extractorKey = await findSupportedExtractor(url); }
+    try { extractorKey = await findSupportedExtractor(videoUrl); }
     catch { return res.status(503).json({ message: "خدمة التعرّف على المنصة غير متاحة مؤقتًا. حاول لاحقًا." }); }
     if (!extractorKey) return res.status(422).json({ message: "هذا الرابط لا يطابق مستخرج فيديو مدعومًا حاليًا. جرّب رابطًا عامًا من TikTok أو YouTube أو منصة يدعمها yt-dlp." });
     let format: string;
@@ -190,7 +206,7 @@ export function registerDownloadRoutes(app: Express) {
     const safeTitle = typeof req.body?.title === "string" ? req.body.title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "").trim().slice(0, 160) : "";
     const job: Job = { id, title: safeTitle || "فيديو جارٍ تنزيله", state: "downloading", progress: 0, createdAt: Date.now() };
     jobs.set(id, job);
-    const child = spawn(PYTHON, ["-m", "yt_dlp", "--newline", "--no-playlist", "--no-warnings", "--no-cookies", "--no-cookies-from-browser", "--max-filesize", "250M", "--match-filter", `duration <= ${MAX_VIDEO_SECONDS} & !is_live`, "--progress-template", "download:%(progress._percent_str)s", "--format", format, "--merge-output-format", "mp4", "--output", template, "--print", "after_move:filepath", url.toString()], { stdio: ["ignore", "pipe", "pipe"], shell: false });
+    const child = spawn(PYTHON, ["-m", "yt_dlp", "--js-runtimes", "node", "--newline", "--no-playlist", "--no-warnings", "--no-cookies", "--no-cookies-from-browser", "--max-filesize", "250M", "--match-filter", `duration <= ${MAX_VIDEO_SECONDS} & !is_live`, "--progress-template", "download:%(progress._percent_str)s", "--format", format, "--merge-output-format", "mp4", "--output", template, "--print", "after_move:filepath", videoUrl.toString()], { stdio: ["ignore", "pipe", "pipe"], shell: false });
     job.process = child;
     let stdout = "";
     let stderr = "";
@@ -206,10 +222,27 @@ export function registerDownloadRoutes(app: Express) {
     child.on("error", (error) => { job.state = "failed"; job.error = friendlyError(error.message); job.process = undefined; });
     child.on("close", (code) => {
       job.process = undefined;
-      if (code !== 0) { job.state = "failed"; job.error = friendlyError(stderr); return; }
-      const candidate = stdout.trim().split(/\r?\n/).filter(Boolean).at(-1);
-      if (!candidate || !path.resolve(candidate).startsWith(`${path.resolve(OUTPUT_DIR)}${path.sep}`) || !existsSync(candidate)) {
-        job.state = "failed"; job.error = "لم يكتمل إنشاء ملف الفيديو على الخادم."; return;
+      if (code !== 0) {
+        const safeDiagnostic = stderr.replace(/https?:\/\/[^\s"'<>]+/gi, "[redacted-url]").slice(-2_000);
+        console.warn("[download-api] yt_dlp_failed", JSON.stringify({ id, exitCode: code, stderr: safeDiagnostic }));
+        job.state = "failed"; job.error = friendlyError(stderr); return;
+      }
+      const printedPath = stdout.trim().split(/\r?\n/).filter(Boolean).at(-1);
+      const outputRoot = path.resolve(OUTPUT_DIR);
+      const printedIsValid = !!printedPath &&
+        path.resolve(printedPath).startsWith(`${outputRoot}${path.sep}`) &&
+        existsSync(printedPath);
+      const discoveredPath = printedIsValid ? undefined : (() => {
+        try {
+          const prefix = `${id}.`;
+          const name = readdirSync(OUTPUT_DIR).find((entry) => entry.startsWith(prefix));
+          return name ? path.join(OUTPUT_DIR, name) : undefined;
+        } catch { return undefined; }
+      })();
+      const candidate = printedIsValid ? printedPath : discoveredPath;
+      if (!candidate || !existsSync(candidate)) {
+        console.error("[download-api] output_missing", JSON.stringify({ id, exitCode: code, stdoutLines: stdout.trim().split(/\r?\n/).filter(Boolean).length }));
+        job.state = "failed"; job.error = "لم يكتمل إنشاء ملف الفيديو على الخادم. أعد المحاولة برابط Reel عام ومتاح، وإذا تكرر الخطأ أرسل الرابط للدعم."; return;
       }
       try {
         if (statSync(candidate).size > MAX_FILE_BYTES) { void unlink(candidate).catch(() => undefined); job.state = "failed"; job.error = "حجم الفيديو أكبر من الحد المسموح به (250 ميغابايت)."; return; }
