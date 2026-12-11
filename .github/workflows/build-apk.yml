@@ -39,6 +39,9 @@ jobs:
       - name: Install JavaScript dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Apply Android text share fix
+        run: patch -d node_modules/expo-share-intent -p1 --batch < patches/expo-share-intent@9.0.0.patch
+
       - name: Export Android OTA bundle
         run: pnpm exec expo export --platform android --output-dir dist-ota
 
