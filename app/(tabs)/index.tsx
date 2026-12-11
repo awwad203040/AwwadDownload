@@ -7,6 +7,7 @@ import * as MediaLibrary from "expo-media-library/legacy";
 import { useShareIntentContext } from "expo-share-intent";
 import { ScreenContainer } from "@/components/screen-container";
 import { addDownload, loadDownloadHistory, type DownloadRecord } from "@/lib/download-history";
+import { readSharedVideoLink } from "@/lib/shared-video-link";
 import { reviewVideoUrl, type LinkReview } from "@/lib/local-link-review";
 import { copyVideoIntoApp } from "@/lib/local-import";
 import { saveVideoToGalleryIfRequested } from "@/lib/local-gallery";
@@ -41,12 +42,12 @@ export default function HomeScreen() {
   const [busy, setBusy] = useState(false);
   const [statusText, setStatusText] = useState("");
   const [errorText, setErrorText] = useState("");
-  const lastSharedUrl = useRef("");
+  const handledShare = useRef<unknown>(null);
   const operationLock = useRef(false);
-  const { hasShareIntent, shareIntent, resetShareIntent } = useShareIntentContext();
+  const { hasShareIntent, shareIntent, resetShareIntent, error: shareError } = useShareIntentContext();
   const detectedPlatform = useMemo(() => classifyVideoUrl(url.trim()), [url]);
 
-  useEffect(() => { void loadDownloadHistory(); }, []);
+  useEffect(() => { void loadDownloadHistory().catch(() => {}); }, []);
 
   const inspectLocally = useCallback((candidate: string) => {
     const review = reviewVideoUrl(candidate);
@@ -58,21 +59,28 @@ export default function HomeScreen() {
     }
     setLinkReview(review);
     setErrorText("");
-    setStatusText("اكتمل الفحص على الجهاز؛ لم يُرسل الرابط أو بياناته إلى خادم.");
+    setStatusText("تم تحديد نوع الرابط على الجهاز دون الاتصال بالمنصة أو إرسال الرابط إلى خادم.");
   }, []);
 
   useEffect(() => {
-    if (!hasShareIntent) return;
-    const sharedUrl = shareIntent.webUrl || extractUrlFromText(shareIntent.text);
-    resetShareIntent();
-    if (!sharedUrl || sharedUrl === lastSharedUrl.current) {
-      if (!sharedUrl) setErrorText("لم نعثر على رابط في المحتوى الذي تمت مشاركته.");
+    const noLink = "لم نعثر على رابط فيديو صالح في المشاركة. انسخ رابط المنشور والصقه هنا.";
+    if (!hasShareIntent) {
+      handledShare.current = null;
+      if (shareError) setErrorText(noLink);
       return;
     }
-    lastSharedUrl.current = sharedUrl;
+    if (handledShare.current === shareIntent) return;
+    handledShare.current = shareIntent;
+    const sharedUrl = readSharedVideoLink(shareIntent);
+    try { resetShareIntent(false); }
+    catch { /* A native reset failure must not close the screen. */ }
+    if (!sharedUrl) {
+      setLinkReview(null); setStatusText(""); setErrorText(noLink);
+      return;
+    }
     setUrl(sharedUrl);
     inspectLocally(sharedUrl);
-  }, [hasShareIntent, shareIntent.webUrl, shareIntent.text, resetShareIntent, inspectLocally]);
+  }, [hasShareIntent, shareIntent, shareError, resetShareIntent, inspectLocally]);
 
   const manualInspect = () => {
     const extracted = extractUrlFromText(url) || url.trim();
