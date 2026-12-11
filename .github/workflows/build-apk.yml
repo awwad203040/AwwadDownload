@@ -42,6 +42,18 @@ jobs:
       - name: Apply Android text share fix
         run: patch -d node_modules/expo-share-intent -p1 --batch < patches/expo-share-intent@9.0.0.patch
 
+      - name: Use runner JDK for React Native toolchains
+        run: |
+          java -version
+          test -x "$JAVA_HOME/bin/javac"
+          settings=node_modules/@react-native/gradle-plugin/settings.gradle.kts
+          expected='plugins { id("org.gradle.toolchains.foojay-resolver-convention").version("1.0.0") }'
+          grep -Fxq "$expected" "$settings"
+          awk -v expected="$expected" '$0 != expected' "$settings" > "$settings.local-jdk"
+          mv "$settings.local-jdk" "$settings"
+          mkdir -p "$HOME/.gradle"
+          printf '\norg.gradle.java.installations.auto-download=false\n' >> "$HOME/.gradle/gradle.properties"
+
       - name: Export Android OTA bundle
         run: pnpm exec expo export --platform android --output-dir dist-ota
 
