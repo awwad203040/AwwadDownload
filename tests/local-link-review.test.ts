@@ -30,3 +30,17 @@ describe("reviewVideoUrl", () => {
     expect(reviewVideoUrl(url)).toBeNull();
   });
 });
+
+describe("post download guidance", () => {
+  it.each(["https://youtube.com/watch?v=example", "https://youtu.be/example"])("does not infer privacy from a YouTube link: %s", (url) => {
+    const result = reviewVideoUrl(url);
+    expect(result?.guidance).toMatch(/لم نتحقق من حالة الفيديو/);
+    expect(result?.guidance).not.toMatch(/خاص|تسجيل الدخول/);
+  });
+  it("does not show metadata or claim availability for an Instagram Reel", () => {
+    const result = reviewVideoUrl("https://www.instagram.com/reel/example/");
+    expect(result?.platform).toBe("Instagram");
+    expect(result?.guidance).toMatch(/التنزيل من رابط المنشور غير متاح/);
+    expect(result).not.toHaveProperty("qualities");
+  });
+});
