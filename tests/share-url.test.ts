@@ -6,6 +6,8 @@ describe("classifyVideoUrl", () => {
     ["https://youtube.com/shorts/abc123", "YouTube"],
     ["https://www.instagram.com/reel/abc123/", "Instagram"],
     ["https://m.facebook.com/share/r/abc123", "Facebook"],
+    ["https://messenger.com/t/example", "Messenger"],
+    ["https://m.me/example", "Messenger"],
     ["https://x.com/user/status/123", "X"],
     ["https://www.tiktok.com/@user/video/123", "TikTok"],
     ["https://www.threads.net/@user/post/123", "Threads"],
@@ -23,7 +25,7 @@ describe("classifyVideoUrl", () => {
     expect(classifyVideoUrl(url)).toBe(expected);
   });
 
-  it("allows an unknown HTTPS host to be checked by the server extractor", () => {
+  it("classifies an unknown HTTPS host locally without requesting an extractor", () => {
     expect(classifyVideoUrl("https://video.example/watch/1")).toBe("منصة أخرى");
   });
 
@@ -35,6 +37,10 @@ describe("classifyVideoUrl", () => {
     "http://youtube.com/watch?v=123",
     "ftp://youtube.com/file.mp4",
     "https://user:pass@youtube.com/watch?v=123",
+    "https://127.0.0.1/video.mp4",
+    "https://192.168.1.5/video.mp4",
+    "https://service.local/video.mp4",
+    "https://localhost/video.mp4",
     "not a URL",
     "",
   ])("rejects unsafe or malformed input: %s", (url) => {

@@ -16,7 +16,6 @@ export type DownloadRecord = {
   progress: number;
   localUri?: string;
   mediaAssetId?: string;
-  galleryError?: string;
   error?: string;
 };
 
@@ -32,7 +31,14 @@ export async function loadDownloadHistory(): Promise<void> {
   if (!loading) {
     loading = AsyncStorage.getItem(STORAGE_KEY)
       .then((stored) => {
-        if (stored) records = JSON.parse(stored) as DownloadRecord[];
+        if (stored) {
+          const parsed = JSON.parse(stored) as DownloadRecord[];
+          records = Array.isArray(parsed)
+            ? parsed.filter((item) => item && typeof item.id === "string" && typeof item.localUri === "string")
+              .map((item) => ({ ...item, sourceUrl: "local-import" }))
+            : [];
+          return persist().catch(() => undefined);
+        }
       })
       .catch(() => { records = []; })
       .finally(() => { loaded = true; notify(); });
