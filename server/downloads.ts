@@ -131,10 +131,12 @@ function platformLabel(url: URL, extractorKey: string): string {
   if (/instagram/.test(host)) return "Instagram";
   if (/facebook|fb\.watch/.test(host)) return "Facebook";
   if (/twitter|x\.com/.test(host)) return "X";
+  if (/threads\.net/.test(host)) return "Threads";
+  if (/vk\.com|vk\.ru/.test(host)) return "VK";
   const key = extractorKey.replace(/(?:IE|Playlist|Tab)$/i, "");
   const labels: Record<string, string> = {
     youtube: "YouTube", tiktok: "TikTok", instagram: "Instagram", facebook: "Facebook",
-    twitter: "X", x: "X", vimeo: "Vimeo", twitch: "Twitch", reddit: "Reddit",
+    twitter: "X", x: "X", threads: "Threads", vk: "VK", vimeo: "Vimeo", twitch: "Twitch", reddit: "Reddit",
     dailymotion: "Dailymotion", bilibili: "Bilibili", pinterest: "Pinterest",
     snapchat: "Snapchat", linkedin: "LinkedIn", tumblr: "Tumblr",
   };

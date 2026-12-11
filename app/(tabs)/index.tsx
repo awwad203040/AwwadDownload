@@ -3,7 +3,7 @@ import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, Text
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as FileSystem from "expo-file-system/legacy";
-import * as MediaLibrary from "expo-media-library/legacy";
+import * as MediaLibrary from "expo-media-library";
 import { useShareIntentContext } from "expo-share-intent";
 import { ScreenContainer } from "@/components/screen-container";
 import { addDownload, loadDownloadHistory, updateDownload, type DownloadRecord } from "@/lib/download-history";
@@ -20,7 +20,7 @@ function ProgressBar({ progress }: { progress: number }) {
 }
 function PlatformPill({ platform }: { platform: VideoPlatform | null }) {
   if (!platform) return null;
-  return <View style={s.platformPill}><MaterialCommunityIcons name={getPlatformGlyph(platform) as never} size={16} color={C.greenDark} /><Text style={s.platformText}>{platform}</Text><View style={s.platformDot} /><Text style={s.platformText}>رابط مدعوم</Text></View>;
+  return <View style={s.platformPill}><MaterialCommunityIcons name={getPlatformGlyph(platform) as never} size={16} color={C.greenDark} /><Text style={s.platformText}>{platform}</Text><View style={s.platformDot} /><Text style={s.platformText}>{platform === "منصة أخرى" ? "سيُفحص دعمه" : "سيُفحص الرابط"}</Text></View>;
 }
 
 export default function HomeScreen() {
@@ -76,14 +76,10 @@ export default function HomeScreen() {
       let mediaAssetId: string | undefined;
       let galleryNote = "";
       try {
-        let permission = await MediaLibrary.getPermissionsAsync(false, ["video"]);
-        if (!permission.granted) permission = await MediaLibrary.requestPermissionsAsync(false, ["video"]);
-        if (!permission.granted) throw new Error("لم يُمنح إذن إضافة الفيديو إلى المعرض.");
-        mediaAssetId = (await MediaLibrary.createAssetAsync(saved.uri)).id;
-      } catch (galleryError) {
-        const reason = galleryError instanceof Error ? galleryError.message : "تعذر نسخ الملف";
-        galleryNote = ` — تعذر حفظه في المعرض (${reason}). ستجده داخل التطبيق ويمكنك إعادة المحاولة من السجل.`;
-      }
+        const permission = await MediaLibrary.requestPermissionsAsync(true, ["video"]);
+        if (permission.granted) mediaAssetId = (await MediaLibrary.createAssetAsync(saved.uri)).id;
+        else galleryNote = " (حُفظ داخل التطبيق؛ لم يُمنح إذن المعرض)";
+      } catch { galleryNote = " (حُفظ داخل التطبيق، وتعذر نسخه إلى المعرض)"; }
       await updateDownload(started.id, { state: "completed", progress: 100, localUri: saved.uri, mediaAssetId });
       setProgress(100); setStatusText(`اكتمل التنزيل${galleryNote}`);
     } catch (error) {
@@ -102,11 +98,11 @@ export default function HomeScreen() {
 
   const inspect = useCallback(async (sourceUrl: string, autoStart: boolean) => {
     const platform = classifyVideoUrl(sourceUrl);
-    if (!platform) { setErrorText("أدخل رابط HTTPS عامًا من منصة فيديو مدعومة."); return; }
+    if (!platform) { setErrorText("أدخل رابط HTTPS صحيحًا من منصة فيديو."); return; }
     setBusy(true); setErrorText(""); setVideoInfo(null); setStatusText("يجري التعرّف على الفيديو والجودة المتاحة…");
     try {
       const result = await inspectVideo(sourceUrl);
-      const info = { ...result, platform: result.platform || platform };
+      const info = { ...result, platform };
       setVideoInfo(info); setQuality("best");
       setStatusText(autoStart ? "تم العثور على الفيديو؛ سيبدأ التنزيل تلقائيًا بعد تنبيه الحقوق." : "أُعد الرابط. اختر الجودة ثم اضغط تحميل الفيديو.");
       setBusy(false);
@@ -149,9 +145,9 @@ export default function HomeScreen() {
     <ScreenContainer edges={["top", "left", "right"]} style={{ backgroundColor: C.paper }}>
       <ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         <View style={s.topline}><View style={s.brandBlock}><View style={s.logo}><MaterialCommunityIcons name="arrow-down-bold" size={23} color={C.white} /></View><View><Text style={s.brandName}>عواد تحميل</Text><Text style={s.brandCaption}>احفظ الفيديو المصرّح به بسهولة</Text></View></View><View style={s.secureBadge}><MaterialCommunityIcons name="shield-check-outline" size={15} color={C.green} /><Text style={s.secureText}>آمن وواضح</Text></View></View>
-        <View style={s.hero}><View style={s.heroDecoOne} /><View style={s.heroDecoTwo} /><View style={s.heroTag}><View style={s.liveDot} /><Text style={s.heroTagText}>رابطك، بدون تعقيد</Text></View><Text style={s.heroTitle}>الفيديو معك،{"\n"}بخطوة واحدة.</Text><Text style={s.heroSubtitle}>شارك رابطًا إلى عواد تحميل، وسيبدأ التعرّف والتنزيل مباشرة.</Text><View style={s.heroFooter}><View style={s.heroLine} /><Text style={s.heroFooterText}>TikTok · YouTube · ومنصات فيديو أخرى مدعومة</Text></View><MaterialCommunityIcons name="play-box-multiple-outline" size={90} color="#FFFFFF20" style={s.heroIcon} /></View>
+        <View style={s.hero}><View style={s.heroDecoOne} /><View style={s.heroDecoTwo} /><View style={s.heroTag}><View style={s.liveDot} /><Text style={s.heroTagText}>رابطك، بدون تعقيد</Text></View><Text style={s.heroTitle}>الفيديو معك،{"\n"}بخطوة واحدة.</Text><Text style={s.heroSubtitle}>شارك رابطًا إلى عواد تحميل، وسيبدأ التعرّف والتنزيل مباشرة.</Text><View style={s.heroFooter}><View style={s.heroLine} /><Text style={s.heroFooterText}>YouTube · Instagram · Facebook · X</Text></View><MaterialCommunityIcons name="play-box-multiple-outline" size={90} color="#FFFFFF20" style={s.heroIcon} /></View>
         <View style={s.sectionHeading}><Text style={s.sectionTitle}>أضف رابط الفيديو</Text><Text style={s.sectionHint}>أو شاركه من التطبيق مباشرة</Text></View>
-        <View style={[s.inputCard, !!errorText && s.inputCardError]}><View style={s.inputLabelRow}><MaterialCommunityIcons name="link-variant" size={17} color={C.green} /><Text style={s.inputLabel}>رابط الفيديو</Text><Text style={s.optional}>يدوي</Text></View><TextInput value={url} onChangeText={(value) => { setUrl(value); setErrorText(""); setVideoInfo(null); }} placeholder="الصق رابط فيديو HTTPS عامًا…" placeholderTextColor="#91A09D" style={s.textInput} autoCapitalize="none" autoCorrect={false} keyboardType="url" textAlign="right" returnKeyType="go" onSubmitEditing={manualInspect} /><View style={s.inputBottom}><PlatformPill platform={detectedPlatform} /><Pressable onPress={() => setUrl("")} hitSlop={10} style={s.clearButton}><Text style={s.clearText}>مسح</Text></Pressable></View></View>
+        <View style={[s.inputCard, !!errorText && s.inputCardError]}><View style={s.inputLabelRow}><MaterialCommunityIcons name="link-variant" size={17} color={C.green} /><Text style={s.inputLabel}>رابط الفيديو</Text><Text style={s.optional}>يدوي</Text></View><TextInput value={url} onChangeText={(value) => { setUrl(value); setErrorText(""); setVideoInfo(null); }} placeholder="الصق رابط YouTube أو Instagram…" placeholderTextColor="#91A09D" style={s.textInput} autoCapitalize="none" autoCorrect={false} keyboardType="url" textAlign="right" returnKeyType="go" onSubmitEditing={manualInspect} /><View style={s.inputBottom}><PlatformPill platform={detectedPlatform} /><Pressable onPress={() => setUrl("")} hitSlop={10} style={s.clearButton}><Text style={s.clearText}>مسح</Text></Pressable></View></View>
         {!!videoInfo && !busy && <View style={s.infoCard}><View style={s.infoHeading}><MaterialCommunityIcons name="check-circle" size={20} color={C.green} /><Text style={s.infoTitle}>عُثر على الفيديو</Text></View><Text numberOfLines={2} style={s.videoTitle}>{videoInfo.title}</Text><Text style={s.qualityLabel}>الجودة المتاحة</Text><View style={s.qualityRow}>{videoInfo.qualities.map((option) => <Pressable key={option.id} onPress={() => setQuality(option.id)} style={[s.qualityChip, quality === option.id && s.qualityChipActive]}><Text style={[s.qualityChipText, quality === option.id && s.qualityChipTextActive]}>{option.label}</Text></Pressable>)}</View></View>}
         {!!errorText && <View style={s.errorBox}><MaterialCommunityIcons name="alert-circle-outline" size={20} color={C.danger} /><Text style={s.errorText}>{errorText}</Text></View>}
         {!!statusText && <View style={s.statusBox}><View style={s.statusLine}><Text style={s.statusText}>{statusText}</Text>{busy && <ActivityIndicator size="small" color={C.green} />}</View>{busy && progress > 0 && <ProgressBar progress={progress} />}</View>}
