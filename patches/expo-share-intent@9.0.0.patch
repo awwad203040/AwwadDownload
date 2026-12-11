@@ -1,0 +1,108 @@
+diff --git a/android/src/main/java/expo/modules/shareintent/ExpoShareIntentModule.kt b/android/src/main/java/expo/modules/shareintent/ExpoShareIntentModule.kt
+index ff5b1001e7bb3443482727cec48c22579465c73b..8343117b24f83273fe1f6972d13a1a09ed7e0b0f 100644
+--- a/android/src/main/java/expo/modules/shareintent/ExpoShareIntentModule.kt
++++ b/android/src/main/java/expo/modules/shareintent/ExpoShareIntentModule.kt
+@@ -46,13 +46,13 @@ class ExpoShareIntentModule : Module() {
+ 
+         private fun notifyShareIntent(value: Any) {
+             notifyState("pending")
+-            instance!!.sendEvent("onChange", mapOf("value" to value))
++            instance?.sendEvent("onChange", mapOf("value" to value))
+         }
+         private fun notifyState(state: String) {
+-            instance!!.sendEvent("onStateChange", mapOf("value" to state))
++            instance?.sendEvent("onStateChange", mapOf("value" to state))
+         }
+         private fun notifyError(message: String) {
+-            instance!!.sendEvent("onError", mapOf("value" to message))
++            instance?.sendEvent("onError", mapOf("value" to message))
+         }
+ 
+         @SuppressLint("Range")
+@@ -112,32 +112,32 @@ class ExpoShareIntentModule : Module() {
+         }
+ 
+         fun handleShareIntent(intent: Intent) {
+-            val activity = instance?.currentActivity
+-            if (activity != null && !activity.isTaskRoot) {
+-                val newIntent = Intent(intent).apply {
+-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++            val mimeType = intent.type ?: return
++            if (mimeType.equals("text/plain", ignoreCase = true)) {
++                if (intent.action != Intent.ACTION_SEND) return
++                // Android shares may supply a CharSequence rather than a String.
++                val text = try {
++                    intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
++                        ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
++                } catch (_: RuntimeException) {
++                    notifyError("Unable to read shared text")
++                    return
+                 }
+-                activity.startActivity(newIntent)
+-                activity.finish()
+-                return
+-            }
+-            if (intent.type == null) return
+-            if (intent.type!!.startsWith("text/plain")) {
+-                // text / urls
+-                if (intent.action == Intent.ACTION_SEND) {
+-                    notifyShareIntent(mapOf(
+-                        "text" to intent.getStringExtra(Intent.EXTRA_TEXT),
+-                        "type" to "text",
+-                        "meta" to mapOf(
+-                            "title" to intent.getCharSequenceExtra(Intent.EXTRA_TITLE),
+-                        )
+-                    ))
+-                } else if (intent.action == Intent.ACTION_VIEW) {
+-                    notifyShareIntent(mapOf( "text" to intent.dataString, "type" to "text"))
+-                } else {
+-                    notifyError("Invalid action for text sharing: " + intent.action)
++                if (text.isNullOrBlank()) {
++                    notifyError("No text in shared intent")
++                    return
+                 }
++                // This app uses a singleTask MainActivity. Process the text in the
++                // receiving Activity rather than relaunching it from another task.
++                notifyShareIntent(mapOf("text" to text, "type" to "text"))
+             } else {
++                val activity = instance?.currentActivity
++                if (activity != null && !activity.isTaskRoot) {
++                    val newIntent = Intent(intent).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
++                    activity.startActivity(newIntent)
++                    activity.finish()
++                    return
++                }
+                 // files / medias
+                 if (intent.action == Intent.ACTION_SEND) {
+                     val uri = intent.parcelable<Uri>(Intent.EXTRA_STREAM);
+@@ -182,10 +182,9 @@ class ExpoShareIntentModule : Module() {
+         AsyncFunction("getShareIntent") { _: String ->
+             // get the Intent from onCreate activity (app not running in background)
+             ExpoShareIntentSingleton.isPending = false
+-            if (ExpoShareIntentSingleton.intent?.type != null) {
+-                handleShareIntent(ExpoShareIntentSingleton.intent!!);
+-                ExpoShareIntentSingleton.intent = null
+-            }
++            val pending = ExpoShareIntentSingleton.intent
++            ExpoShareIntentSingleton.intent = null
++            if (pending != null) handleShareIntent(pending)
+         }
+ 
+         Function("clearShareIntent") { _: String ->
+diff --git a/android/src/main/java/expo/modules/shareintent/ExpoShareIntentReactActivityLifecycleListener.kt b/android/src/main/java/expo/modules/shareintent/ExpoShareIntentReactActivityLifecycleListener.kt
+index db573ecbd560de3c71aa443b7ad88d1b5e1c8dc7..46b07dae60a73b494a700f44aadce7004b7020e5 100644
+--- a/android/src/main/java/expo/modules/shareintent/ExpoShareIntentReactActivityLifecycleListener.kt
++++ b/android/src/main/java/expo/modules/shareintent/ExpoShareIntentReactActivityLifecycleListener.kt
+@@ -13,9 +13,9 @@ import expo.modules.core.interfaces.ReactActivityLifecycleListener
+ class ExpoShareIntentReactActivityLifecycleListener(activityContext: Context) : ReactActivityLifecycleListener {
+ 
+     override fun onCreate(activity: Activity?, savedInstanceState: Bundle?) {
+-        // only store when the new intent is not empty
+-        if (activity?.intent?.type != null) {
+-            ExpoShareIntentSingleton.intent = activity?.intent
++        val intent = activity?.intent ?: return
++        if (intent.type != null && (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE)) {
++            ExpoShareIntentSingleton.intent = intent
+             ExpoShareIntentSingleton.isPending = true
+         }
+     }
