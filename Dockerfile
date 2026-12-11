@@ -5,7 +5,8 @@ COPY server/download-api.ts server/downloads.ts server/updates.ts ./server/
 RUN mkdir -p dist && esbuild server/download-api.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.mjs
 
 FROM node:22-bookworm-slim
-ENV NODE_ENV=production PORT=3000
+ARG APP_BUILD_SHA=unidentified
+ENV NODE_ENV=production PORT=3000 APP_BUILD_SHA=${APP_BUILD_SHA}
 WORKDIR /app
 RUN npm init -y \
     && npm install --omit=dev --no-save --package-lock=false express@4.22.1
