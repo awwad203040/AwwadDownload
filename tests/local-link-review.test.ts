@@ -17,7 +17,7 @@ describe("reviewVideoUrl", () => {
 
   it("fails closed for direct media URLs whose redirects cannot be verified", () => {
     const review = reviewVideoUrl("https://cdn.example/video.mp4?sig=temporary");
-    expect(review?.guidance).toMatch(/التحقق من كل تحويل/);
+    expect(review?.guidance).toMatch(/دون تحويل أو رابط موقّع/);
     expect(review?.url).toContain("sig=temporary");
   });
 
