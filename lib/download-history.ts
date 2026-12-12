@@ -55,9 +55,17 @@ export function useDownloadHistory(): DownloadRecord[] {
 }
 
 export async function addDownload(record: DownloadRecord): Promise<void> {
+  const previous = records.find((item) => item.id === record.id);
   records = [record, ...records.filter((item) => item.id !== record.id)];
+  try {
+    await persist();
+  } catch (error) {
+    records = records.filter((item) => item.id !== record.id);
+    if (previous) records = [previous, ...records];
+    notify();
+    throw error;
+  }
   notify();
-  await persist();
 }
 
 export async function updateDownload(id: string, patch: Partial<DownloadRecord>): Promise<void> {
