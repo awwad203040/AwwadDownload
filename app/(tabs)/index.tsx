@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system/legacy";
+import { File, FileMode, Paths } from "expo-file-system";
+import { fetch as expoFetch } from "expo/fetch";
 import * as MediaLibrary from "expo-media-library/legacy";
 import { useShareIntentContext } from "expo-share-intent";
 import { ScreenContainer } from "@/components/screen-container";
 import { addDownload, loadDownloadHistory, type DownloadRecord } from "@/lib/download-history";
 import { readSharedVideoLink } from "@/lib/shared-video-link";
 import { reviewVideoUrl, type LinkReview } from "@/lib/local-link-review";
+import { saveDirectMp4 } from "@/lib/direct-mp4";
 import { copyVideoIntoApp } from "@/lib/local-import";
 import { saveVideoToGalleryIfRequested } from "@/lib/local-gallery";
 import { classifyVideoUrl, extractUrlFromText, getPlatformGlyph, type VideoPlatform } from "@/lib/share-url";
@@ -84,7 +87,7 @@ export default function HomeScreen() {
 
   const manualInspect = () => {
     const extracted = extractUrlFromText(url) || url.trim();
-    if (!extracted) { setErrorText("الصق رابط المنشور أولًا."); return; }
+    if (!extracted) { setErrorText("الصق رابط منشور أو ملف MP4 أولًا."); return; }
     setUrl(extracted);
     inspectLocally(extracted);
   };
@@ -93,6 +96,50 @@ export default function HomeScreen() {
     if (!linkReview) return;
     try { await Linking.openURL(linkReview.url); }
     catch { setErrorText("تعذر فتح الرابط. تحقق من صحته وحاول مرة أخرى."); }
+  };
+
+  const downloadMp4 = async () => {
+    if (!linkReview?.canDownloadMp4 || Platform.OS !== "android" || operationLock.current) return;
+    operationLock.current = true;
+    setBusy(true); setErrorText(""); setStatusText("يجري تنزيل ملف MP4 من المصدر على جهازك…");
+    const id = `mp4-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
+    let targetUri: string | undefined;
+    let mediaAssetId: string | undefined;
+    try {
+      targetUri = await saveDirectMp4(linkReview.url, expoFetch, () => {
+        const partial = new File(Paths.cache, `${id}.partial`);
+        const final = new File(Paths.document, `${id}.mp4`);
+        partial.create();
+        let handle: ReturnType<File["open"]> | undefined;
+        const close = () => { const fileHandle = handle; handle = undefined; fileHandle?.close(); };
+        try { handle = partial.open(FileMode.WriteOnly); }
+        catch (error) { if (partial.exists) partial.delete(); throw error; }
+        const writer = handle;
+        return {
+          write: (bytes) => writer.writeBytes(bytes),
+          finish: async () => { close(); await partial.move(final); return final.uri; },
+          discard: () => { try { close(); } finally { if (partial.exists) partial.delete(); } },
+        };
+      });
+      const gallery = await saveVideoToGalleryIfRequested(targetUri, await askToSaveInGallery(), MediaLibrary);
+      mediaAssetId = gallery.mediaAssetId;
+      await loadDownloadHistory();
+      await addDownload({
+        id, title: "فيديو MP4 من رابط مباشر", sourceUrl: "local-import", platform: "الجهاز",
+        quality: "الملف الأصلي", createdAt: new Date().toISOString(), state: "completed",
+        progress: 100, localUri: targetUri, mediaAssetId,
+      });
+      setStatusText(`تم تنزيل الفيديو وإضافته للسجل.${gallery.note}`);
+    } catch (error) {
+      if (mediaAssetId) await MediaLibrary.deleteAssetsAsync([mediaAssetId]).catch(() => undefined);
+      if (targetUri) await FileSystem.deleteAsync(targetUri, { idempotent: true }).catch(() => undefined);
+      setErrorText(error instanceof Error && /[\u0600-\u06ff]/.test(error.message)
+        ? error.message : "تعذّر حفظ ملف MP4 على الجهاز.");
+      setStatusText("");
+    } finally {
+      operationLock.current = false;
+      setBusy(false);
+    }
   };
 
   const importVideo = useCallback(async () => {
@@ -147,14 +194,14 @@ export default function HomeScreen() {
     <ScreenContainer edges={["top", "left", "right"]} style={{ backgroundColor: C.paper }}>
       <ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         <View style={s.topline}><View style={s.brandBlock}><View style={s.logo}><MaterialCommunityIcons name="arrow-down-bold" size={23} color={C.white} /></View><View><Text style={s.brandName}>عواد تحميل</Text><Text style={s.brandCaption}>استيراد محلي يحترم خصوصيتك</Text></View></View><View style={s.secureBadge}><MaterialCommunityIcons name="shield-check-outline" size={15} color={C.green} /><Text style={s.secureText}>على جهازك</Text></View></View>
-        <View style={s.hero}><View style={s.heroDecoOne} /><View style={s.heroDecoTwo} /><View style={s.heroTag}><View style={s.liveDot} /><Text style={s.heroTagText}>لا نرسل روابط المنشورات للخادم</Text></View><Text style={s.heroTitle}>فيديوهاتك،{"\n"}بخصوصية أوضح.</Text><Text style={s.heroSubtitle}>افحص الروابط محليًا، أو استورد فيديو محفوظًا رسميًا من جهازك.</Text><View style={s.heroFooter}><View style={s.heroLine} /><Text style={s.heroFooterText}>YouTube · Instagram · Facebook · X</Text></View><MaterialCommunityIcons name="play-box-multiple-outline" size={90} color="#FFFFFF20" style={s.heroIcon} /></View>
-        <View style={s.sectionHeading}><Text style={s.sectionTitle}>افتح رابط منشور</Text><Text style={s.sectionHint}>الفحص محلي على جهازك</Text></View>
-        <View style={[s.inputCard, !!errorText && s.inputCardError]}><View style={s.inputLabelRow}><MaterialCommunityIcons name="link-variant" size={17} color={C.green} /><Text style={s.inputLabel}>رابط الفيديو أو المنشور</Text><Text style={s.optional}>يدوي</Text></View><TextInput value={url} onChangeText={(value) => { setUrl(value); setErrorText(""); setLinkReview(null); setStatusText(""); }} placeholder="الصق رابط HTTPS…" placeholderTextColor="#91A09D" style={s.textInput} autoCapitalize="none" autoCorrect={false} keyboardType="url" textAlign="right" returnKeyType="go" onSubmitEditing={manualInspect} /><View style={s.inputBottom}><PlatformPill platform={detectedPlatform} /><Pressable onPress={() => { setUrl(""); setLinkReview(null); setStatusText(""); setErrorText(""); }} hitSlop={10} style={s.clearButton}><Text style={s.clearText}>مسح</Text></Pressable></View></View>
+        <View style={s.hero}><View style={s.heroDecoOne} /><View style={s.heroDecoTwo} /><View style={s.heroTag}><View style={s.liveDot} /><Text style={s.heroTagText}>لا نرسل روابط المنشورات للخادم</Text></View><Text style={s.heroTitle}>فيديوهاتك،{"\n"}بخصوصية أوضح.</Text><Text style={s.heroSubtitle}>افتح منشورًا، نزّل ملف MP4 من مصدر مدعوم، أو استورد فيديو محفوظًا لديك.</Text><View style={s.heroFooter}><View style={s.heroLine} /><Text style={s.heroFooterText}>YouTube · Instagram · Facebook · X</Text></View><MaterialCommunityIcons name="play-box-multiple-outline" size={90} color="#FFFFFF20" style={s.heroIcon} /></View>
+        <View style={s.sectionHeading}><Text style={s.sectionTitle}>افتح رابط فيديو</Text><Text style={s.sectionHint}>الفحص محلي على جهازك</Text></View>
+        <View style={[s.inputCard, !!errorText && s.inputCardError]}><View style={s.inputLabelRow}><MaterialCommunityIcons name="link-variant" size={17} color={C.green} /><Text style={s.inputLabel}>رابط منشور أو ملف MP4 مباشر</Text><Text style={s.optional}>يدوي</Text></View><TextInput value={url} onChangeText={(value) => { setUrl(value); setErrorText(""); setLinkReview(null); setStatusText(""); }} placeholder="الصق رابط HTTPS…" placeholderTextColor="#91A09D" style={s.textInput} autoCapitalize="none" autoCorrect={false} keyboardType="url" textAlign="right" returnKeyType="go" onSubmitEditing={manualInspect} /><View style={s.inputBottom}><PlatformPill platform={detectedPlatform} /><Pressable onPress={() => { setUrl(""); setLinkReview(null); setStatusText(""); setErrorText(""); }} hitSlop={10} style={s.clearButton}><Text style={s.clearText}>مسح</Text></Pressable></View></View>
         {!!linkReview && <View style={s.infoCard}><View style={s.infoHeading}><MaterialCommunityIcons name="information-outline" size={20} color={C.green} /><Text style={s.infoTitle}>رابط {linkReview.platform}</Text></View><Text style={s.videoTitle}>{linkReview.guidance}</Text></View>}
         {!!errorText && <View style={s.errorBox}><MaterialCommunityIcons name="alert-circle-outline" size={20} color={C.danger} /><Text style={s.errorText}>{errorText}</Text></View>}
         {!!statusText && <View style={s.statusBox}><View style={s.statusLine}><Text style={s.statusText}>{statusText}</Text>{busy && <ActivityIndicator size="small" color={C.green} />}</View></View>}
-        {linkReview ? <Pressable disabled={busy} onPress={() => void openPost()} style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}><MaterialCommunityIcons name="open-in-new" size={21} color={C.white} /><Text style={s.primaryButtonText}>فتح المنشور في المنصة</Text><MaterialCommunityIcons name="arrow-left" size={19} color={C.white} /></Pressable> : <Pressable disabled={busy} onPress={manualInspect} style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}><MaterialCommunityIcons name="magnify" size={22} color={C.white} /><Text style={s.primaryButtonText}>فحص الرابط محليًا</Text><MaterialCommunityIcons name="arrow-left" size={19} color={C.white} /></Pressable>}
-        <Pressable disabled={busy} onPress={() => void importVideo()} style={({ pressed }) => [s.secondaryButton, pressed && s.pressed, busy && s.disabled]}><MaterialCommunityIcons name="file-video-outline" size={22} color={C.greenDark} /><Text style={s.secondaryButtonText}>{busy ? "جارٍ الاستيراد…" : "استيراد فيديو من الهاتف"}</Text></Pressable>
+        {linkReview?.canDownloadMp4 && Platform.OS === "android" ? <Pressable disabled={busy} onPress={() => void downloadMp4()} style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}><MaterialCommunityIcons name="download" size={21} color={C.white} /><Text style={s.primaryButtonText}>تنزيل ملف MP4 على الجهاز</Text></Pressable> : linkReview ? <Pressable disabled={busy} onPress={() => void openPost()} style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}><MaterialCommunityIcons name="open-in-new" size={21} color={C.white} /><Text style={s.primaryButtonText}>{linkReview.canDownloadMp4 ? "فتح ملف MP4 في المتصفح" : "فتح المنشور في المنصة"}</Text><MaterialCommunityIcons name="arrow-left" size={19} color={C.white} /></Pressable> : <Pressable disabled={busy} onPress={manualInspect} style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}><MaterialCommunityIcons name="magnify" size={22} color={C.white} /><Text style={s.primaryButtonText}>فحص الرابط محليًا</Text><MaterialCommunityIcons name="arrow-left" size={19} color={C.white} /></Pressable>}
+        <Pressable disabled={busy} onPress={() => void importVideo()} style={({ pressed }) => [s.secondaryButton, pressed && s.pressed, busy && s.disabled]}><MaterialCommunityIcons name="file-video-outline" size={22} color={C.greenDark} /><Text style={s.secondaryButtonText}>استيراد فيديو من الهاتف</Text></Pressable>
         <View style={s.shareHint}><View style={s.shareIcon}><MaterialCommunityIcons name="share-variant" size={18} color={C.greenDark} /></View><View style={s.shareCopy}><Text style={s.shareTitle}>تشارك من تطبيق آخر؟</Text><Text style={s.shareDescription}>اختر «مشاركة» ثم عواد تحميل. يُفحص الرابط محليًا دون إرساله للخادم.</Text></View><MaterialCommunityIcons name="chevron-left" size={20} color="#91A09D" /></View>
         <View style={s.rightsCard}><View style={s.rightsIcon}><MaterialCommunityIcons name="copyright" size={16} color="#A96C28" /></View><Text style={s.rightsText}>استورد أو احفظ فقط المحتوى الذي تملكه أو لديك إذن صريح به. لا يتجاوز التطبيق تسجيل الدخول أو DRM أو قيود المنصات. {"\n"}YouTube: استخدم YouTube Studio أو Google Takeout لفيديوهاتك، ثم استورد الملف.</Text></View><Text style={s.footer}>ملفاتك المستوردة تبقى على هذا الجهاز حتى تحذفها من السجل.</Text>
       </ScrollView>
