@@ -27,10 +27,18 @@ describe("reviewVideoUrl", () => {
     expect(review?.guidance).toMatch(/لا يُنزّل التطبيق الرسائل/);
   });
 
-  it("fails closed for direct media URLs whose redirects cannot be verified", () => {
-    const review = reviewVideoUrl("https://cdn.example/video.mp4?sig=temporary");
-    expect(review?.guidance).toMatch(/التحقق من كل تحويل/);
+  it("offers the authorized direct-file path for a direct HTTPS video file", () => {
+    const review = reviewVideoUrl("https://cdn.example.com/video.mp4?sig=temporary");
+    expect(review?.kind).toBe("direct-file");
+    expect(review?.direct?.extension).toBe("mp4");
+    expect(review?.guidance).toMatch(/تملك الملف أو لديك إذن/);
     expect(review?.url).toContain("sig=temporary");
+  });
+
+  it("keeps platform media CDN URLs off the direct path", () => {
+    const review = reviewVideoUrl("https://video.fbcdn.net/v/example.mp4");
+    expect(review?.kind).toBe("platform");
+    expect(review?.direct).toBeUndefined();
   });
 
   it.each([

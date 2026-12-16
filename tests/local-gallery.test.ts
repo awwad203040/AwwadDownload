@@ -11,7 +11,7 @@ function mockGallery(granted: boolean): GalleryAdapter {
 describe("saveVideoToGalleryIfRequested", () => {
   it("does not request permission unless the user chose gallery copy", async () => {
     const gallery = mockGallery(true);
-    await expect(saveVideoToGalleryIfRequested("file:///app/video.mp4", false, gallery)).resolves.toEqual({ note: "" });
+    await expect(saveVideoToGalleryIfRequested("file:///app/video.mp4", false, gallery)).resolves.toEqual({ note: " الفيديو محفوظ داخل التطبيق وفي السجل." });
     expect(gallery.requestPermissionsAsync).not.toHaveBeenCalled();
     expect(gallery.createAssetAsync).not.toHaveBeenCalled();
   });
@@ -27,7 +27,7 @@ describe("saveVideoToGalleryIfRequested", () => {
 
   it("creates a gallery asset only after permission is granted", async () => {
     const gallery = mockGallery(true);
-    await expect(saveVideoToGalleryIfRequested("file:///app/video.mp4", true, gallery)).resolves.toEqual({ mediaAssetId: "gallery-1", note: "" });
+    await expect(saveVideoToGalleryIfRequested("file:///app/video.mp4", true, gallery)).resolves.toEqual({ mediaAssetId: "gallery-1", note: " وحُفظت نسخة منه في معرض الصور أيضًا." });
     expect(gallery.createAssetAsync).toHaveBeenCalledWith("file:///app/video.mp4");
   });
 });

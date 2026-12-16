@@ -1,9 +1,12 @@
+import { classifyDirectFileUrl, type DirectFileInfo } from "./direct-file";
 import { classifyVideoUrl, type VideoPlatform } from "./share-url";
 
 export type LinkReview = {
   url: string;
   platform: VideoPlatform;
   guidance: string;
+  kind: "platform" | "direct-file";
+  direct?: DirectFileInfo;
 };
 
 const IMPORT_STEP = "بعد حفظ الملف على هاتفك، ارجع هنا واضغط «استيراد فيديو من الهاتف» واختره.";
@@ -61,12 +64,23 @@ export function reviewVideoUrl(raw: string): LinkReview | null {
   const platform = classifyVideoUrl(url);
   if (!platform) return null;
 
-  const parsed = new URL(url);
-  const directFile = /\.(?:mp4|m4v|mov|webm|mkv|3gp|avi|ts)$/i.test(parsed.pathname);
+  const direct = classifyDirectFileUrl(url);
+  if (direct.ok) {
+    return {
+      url,
+      platform,
+      kind: "direct-file",
+      direct: direct.info,
+      guidance: [
+        `هذا رابط ملف فيديو مباشر (${direct.info.extension.toUpperCase()}) من ${direct.info.host}.`,
+        "يمكن تنزيله على جهازك مباشرة دون خادم وسيط، بشرط أن تملك الملف أو لديك إذن صريح بتنزيله.",
+        "قبل التنزيل يفحص التطبيق وجهة الرابط بعد التحويلات ونوع المحتوى والحجم (الحد 250 ميغابايت)، ويرفض صفحات HTML والروابط الداخلية أو ذات بيانات الدخول. روابط منشورات المنصات لا تُنزّل بهذه الطريقة.",
+      ].join("\n"),
+    };
+  }
+
   let guidance: string;
-  if (directFile && platform !== "YouTube") {
-    guidance = "يبدو أن هذا رابط ملف مباشر، لكن تنزيل الروابط المباشرة غير مفعّل لأن التطبيق لا يستطيع التحقق من كل تحويل ووجهة بأمان. افتح المصدر الرسمي واحفظ الملف على هاتفك إن كان مسموحًا، ثم استورده من «استيراد فيديو من الهاتف».";
-  } else if (PLATFORM_GUIDANCE[platform]) {
+  if (PLATFORM_GUIDANCE[platform]) {
     guidance = PLATFORM_GUIDANCE[platform] as string;
   } else {
     guidance = [
@@ -78,5 +92,5 @@ export function reviewVideoUrl(raw: string): LinkReview | null {
     ].join("\n");
   }
 
-  return { url, platform, guidance };
+  return { url, platform, guidance, kind: "platform" };
 }

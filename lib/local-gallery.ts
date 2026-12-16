@@ -10,13 +10,13 @@ export async function saveVideoToGalleryIfRequested(
   requested: boolean,
   gallery: GalleryAdapter,
 ): Promise<GallerySaveResult> {
-  if (!requested) return { note: "" };
+  if (!requested) return { note: " الفيديو محفوظ داخل التطبيق وفي السجل." };
   try {
     const permission = await gallery.requestPermissionsAsync(true, ["video"]);
-    if (!permission.granted) return { note: " بقيت النسخة داخل التطبيق لأن إذن المعرض لم يُمنح." };
+    if (!permission.granted) return { note: " بقيت النسخة داخل التطبيق وفي السجل لأن إذن المعرض لم يُمنح." };
     const asset = await gallery.createAssetAsync(uri);
-    return { mediaAssetId: asset.id, note: "" };
+    return { mediaAssetId: asset.id, note: " وحُفظت نسخة منه في معرض الصور أيضًا." };
   } catch {
-    return { note: " بقيت النسخة داخل التطبيق، وتعذر حفظ نسخة في المعرض." };
+    return { note: " بقيت النسخة داخل التطبيق وفي السجل، وتعذر حفظ نسخة في المعرض." };
   }
 }
