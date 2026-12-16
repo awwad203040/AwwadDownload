@@ -194,9 +194,11 @@ export async function preflightDirectFile(
           : { Accept: "video/*,application/octet-stream" },
         signal: controller.signal,
       });
-      // We only need the headers; do not pull the body down.
+      // We only need the headers; do not pull the body down. HEAD has no
+      // body and the ranged GET asks for a single byte, so cancelling the
+      // body stream is enough; aborting the controller after the response
+      // has resolved can disturb header access in React Native's fetch.
       try { await response.body?.cancel?.(); } catch { /* already closed */ }
-      controller.abort();
       return response;
     } finally {
       clearTimeout(timer);

@@ -5,6 +5,8 @@ import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system/legacy";
 import * as MediaLibrary from "expo-media-library/legacy";
 import { useShareIntentContext } from "expo-share-intent";
+import * as Updates from "expo-updates";
+import { applyAvailableUpdate, currentBundleLabel } from "@/lib/app-update";
 import { ScreenContainer } from "@/components/screen-container";
 import { addDownload, loadDownloadHistory, type DownloadRecord } from "@/lib/download-history";
 import { reviewVideoUrl, type LinkReview } from "@/lib/local-link-review";
@@ -68,6 +70,15 @@ export default function HomeScreen() {
   const detectedPlatform = useMemo(() => classifyVideoUrl(url.trim()), [url]);
 
   useEffect(() => { void loadDownloadHistory(); }, []);
+
+  // Download and apply any OTA update in this same session. The native
+  // ON_LOAD check alone only downloads in the background and applies on the
+  // following launch, which left users on the old bundle after one reopen.
+  useEffect(() => {
+    void applyAvailableUpdate(Updates, () => {
+      setStatusText("وُجد تحديث للتطبيق؛ يجري تطبيقه الآن وإعادة فتح التطبيق تلقائيًا…");
+    });
+  }, []);
 
   const inspectLocally = useCallback((candidate: string) => {
     const review = reviewVideoUrl(candidate);
@@ -235,7 +246,7 @@ export default function HomeScreen() {
         {downloading && <Pressable onPress={cancelDownload} style={({ pressed }) => [s.cancelButton, pressed && s.pressed]}><MaterialCommunityIcons name="close-circle-outline" size={20} color={C.danger} /><Text style={s.cancelButtonText}>إلغاء التنزيل</Text></Pressable>}
         <Pressable disabled={busy} onPress={() => void importVideo()} style={({ pressed }) => [s.secondaryButton, openedPlatform && s.secondaryButtonHighlighted, pressed && s.pressed, busy && s.disabled]}><MaterialCommunityIcons name="file-video-outline" size={22} color={openedPlatform ? C.white : C.greenDark} /><Text style={[s.secondaryButtonText, openedPlatform && s.secondaryButtonTextHighlighted]}>{busy && !downloading ? "جارٍ الاستيراد…" : openedPlatform ? "الآن: استيراد الفيديو المحفوظ" : "استيراد فيديو من الهاتف"}</Text></Pressable>
         <View style={s.shareHint}><View style={s.shareIcon}><MaterialCommunityIcons name="share-variant" size={18} color={C.greenDark} /></View><View style={s.shareCopy}><Text style={s.shareTitle}>تشارك من تطبيق آخر؟</Text><Text style={s.shareDescription}>اختر «مشاركة» ثم عواد تحميل. يُفحص الرابط محليًا دون إرساله للخادم.</Text></View><MaterialCommunityIcons name="chevron-left" size={20} color="#91A09D" /></View>
-        <View style={s.rightsCard}><View style={s.rightsIcon}><MaterialCommunityIcons name="copyright" size={16} color="#A96C28" /></View><Text style={s.rightsText}>نزّل أو استورد أو احفظ فقط المحتوى الذي تملكه أو لديك إذن صريح به. التنزيل المباشر لملفات HTTPS المصرّحة فقط، ولا يتجاوز التطبيق تسجيل الدخول أو DRM أو قيود المنصات ولا ينزّل من روابط منشوراتها. {"\n"}YouTube: استخدم YouTube Studio أو Google Takeout لفيديوهاتك، ثم استورد الملف.</Text></View><Text style={s.footer}>ملفاتك المستوردة تبقى على هذا الجهاز حتى تحذفها من السجل.</Text>
+        <View style={s.rightsCard}><View style={s.rightsIcon}><MaterialCommunityIcons name="copyright" size={16} color="#A96C28" /></View><Text style={s.rightsText}>نزّل أو استورد أو احفظ فقط المحتوى الذي تملكه أو لديك إذن صريح به. التنزيل المباشر لملفات HTTPS المصرّحة فقط، ولا يتجاوز التطبيق تسجيل الدخول أو DRM أو قيود المنصات ولا ينزّل من روابط منشوراتها. {"\n"}YouTube: استخدم YouTube Studio أو Google Takeout لفيديوهاتك، ثم استورد الملف.</Text></View><Text style={s.footer}>ملفاتك المستوردة تبقى على هذا الجهاز حتى تحذفها من السجل.{"\n"}{currentBundleLabel(Updates)}</Text>
       </ScrollView>
     </ScreenContainer>
   );
