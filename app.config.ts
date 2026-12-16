@@ -120,6 +120,7 @@ const config: ExpoConfig = {
     "expo-router",
     "expo-updates",
     ["expo-share-intent", { androidIntentFilters: ["text/plain"] }],
+    "expo-document-picker",
     ["expo-media-library", { granularPermissions: ["video"], savePhotosPermission: "السماح لتطبيق Awwad Download بحفظ الفيديوهات في معرض الصور." }],
     "expo-sharing",
     [
