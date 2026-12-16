@@ -9,6 +9,18 @@ describe("reviewVideoUrl", () => {
     expect(review?.url).toBe("https://youtube.com/shorts/example");
   });
 
+  it.each([
+    ["https://facebook.com/share/r/example/", "Facebook", /النقاط الثلاث/],
+    ["https://instagram.com/reel/example/", "Instagram", /زر «مشاركة»/],
+    ["https://x.com/user/status/123", "X", /أرشيف حسابك/],
+    ["https://tiktok.com/@user/video/123", "TikTok", /حفظ الفيديو/],
+  ])("explains official saving steps for %s", (url, platform, pattern) => {
+    const review = reviewVideoUrl(url);
+    expect(review?.platform).toBe(platform);
+    expect(review?.guidance).toMatch(pattern);
+    expect(review?.guidance).toMatch(/استيراد فيديو من الهاتف/);
+  });
+
   it("does not provide a downloader for Messenger links", () => {
     const review = reviewVideoUrl("https://messenger.com/t/example");
     expect(review?.platform).toBe("Messenger");
