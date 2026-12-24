@@ -1,3 +1,6 @@
 -keep class com.yausername.** { *; }
+-keep class com.fasterxml.jackson.** { *; }
 -keep class expo.modules.ytdlpdownloader.** { *; }
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-dontwarn com.yausername.**
+-dontwarn com.fasterxml.jackson.**
