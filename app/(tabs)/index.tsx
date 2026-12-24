@@ -18,20 +18,25 @@ import { saveVideoToGalleryIfRequested } from "@/lib/local-gallery";
 import { copyVideoIntoApp } from "@/lib/local-import";
 import { classifyVideoUrl, extractUrlFromText, getPlatformGlyph, type VideoPlatform } from "@/lib/share-url";
 import {
+  authorizeSocialPlatform,
   cancelSocialDownload,
+  disconnectSocialPlatform,
   downloadSocialVideo,
   formatDuration,
   formatFileSize,
+  getConnectedSocialPlatforms,
   getDownloaderEngineVersion,
   inspectSocialVideo,
   isAudioQuality,
   isOnDeviceDownloaderAvailable,
+  platformToAuthKey,
   qualityDisplayLabel,
   readDeviceClipboard,
   updateDownloaderEngine,
   type InspectedVideo,
   type QualityId,
 } from "@/lib/video-downloader";
+import type { ConnectedPlatformsMap, SocialAuthPlatform } from "@/modules/ytdlp-downloader";
 
 const C = {
   ink: "#152F35",
@@ -58,6 +63,14 @@ const FEATURED_PLATFORMS: { name: string; icon: string; color: string }[] = [
   { name: "Instagram", icon: "camera-outline", color: "#C13584" },
   { name: "Facebook", icon: "facebook", color: "#1877F2" },
   { name: "X", icon: "alpha-x-circle", color: "#152F35" },
+];
+
+const AUTH_PLATFORMS: { key: SocialAuthPlatform; label: string; icon: string }[] = [
+  { key: "instagram", label: "Instagram", icon: "camera-outline" },
+  { key: "youtube", label: "YouTube", icon: "play-circle" },
+  { key: "tiktok", label: "TikTok", icon: "music-note" },
+  { key: "facebook", label: "Facebook", icon: "facebook" },
+  { key: "x", label: "X", icon: "alpha-x-circle" },
 ];
 
 function PlatformPill({ platform }: { platform: VideoPlatform | null }) {
@@ -92,6 +105,8 @@ export default function HomeScreen() {
   const [engineVersion, setEngineVersion] = useState("");
   const [saveToGallery, setSaveToGallery] = useState(true);
   const [autoDownloadOnShare, setAutoDownloadOnShare] = useState(false);
+  const [connectedPlatforms, setConnectedPlatforms] = useState<ConnectedPlatformsMap>({});
+  const [mediaPermGranted, setMediaPermGranted] = useState<boolean | null>(null);
 
   const lastHandledExternalUrl = useRef("");
   const operationLock = useRef(false);
@@ -104,6 +119,8 @@ export default function HomeScreen() {
   useEffect(() => {
     void loadDownloadHistory();
     void getDownloaderEngineVersion().then((v) => { if (v) setEngineVersion(v); });
+    void getConnectedSocialPlatforms().then((map) => setConnectedPlatforms(map));
+    void MediaLibrary.getPermissionsAsync().then((res) => setMediaPermGranted(res.granted)).catch(() => undefined);
     void AsyncStorage.multiGet([AUTO_GALLERY_KEY, AUTO_SHARE_DL_KEY]).then((entries) => {
       const map = Object.fromEntries(entries);
       if (map[AUTO_GALLERY_KEY] === "no") setSaveToGallery(false);
@@ -429,7 +446,7 @@ export default function HomeScreen() {
     setErrorText("");
     setStatusText("يجري تحديث محرك التحميل (yt-dlp) داخل التطبيق…");
     try {
-      const res = await updateDownloaderEngine("nightly");
+      const res = await updateDownloaderEngine("stable");
       if (res.version) setEngineVersion(res.version);
       const msg = res.status === "ALREADY_UP_TO_DATE"
         ? `محرك التحميل محدّث بالفعل${res.version ? ` (${res.version})` : ""}.`
@@ -442,6 +459,44 @@ export default function HomeScreen() {
       setUpdatingEngine(false);
     }
   }, [busy, updatingEngine]);
+
+  const handleConnectPlatform = useCallback(async (platformKey: SocialAuthPlatform, label: string) => {
+    if (busy) return;
+    setErrorText("");
+    try {
+      const map = await authorizeSocialPlatform(platformKey);
+      setConnectedPlatforms(map);
+      if (map[platformKey]) {
+        setStatusText(`تم منح الصلاحية وربط حساب ${label} بنجاح ✓ جرّب الفحص أو التحميل الآن.`);
+      }
+    } catch (error) {
+      setErrorText(error instanceof Error ? error.message : `تعذّر فتح تسجيل الدخول لـ ${label}.`);
+    }
+  }, [busy]);
+
+  const handleDisconnectPlatform = useCallback(async (platformKey: SocialAuthPlatform, label: string) => {
+    try {
+      const map = await disconnectSocialPlatform(platformKey);
+      setConnectedPlatforms(map);
+      setStatusText(`تم فصل جلسة ${label}.`);
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const handleRequestMediaPermission = useCallback(async () => {
+    try {
+      const res = await MediaLibrary.requestPermissionsAsync();
+      setMediaPermGranted(res.granted);
+      if (res.granted) {
+        setStatusText("تم منح صلاحية حفظ الفيديوهات في معرض الهاتف ✓");
+      } else if (!res.canAskAgain) {
+        void Linking.openSettings();
+      }
+    } catch {
+      void Linking.openSettings();
+    }
+  }, []);
 
   const handleReset = () => {
     setUrl("");
@@ -608,8 +663,26 @@ export default function HomeScreen() {
         {/* Errors & Status */}
         {!!errorText && (
           <View style={s.errorBox}>
-            <MaterialCommunityIcons name="alert-circle-outline" size={20} color={C.danger} />
-            <Text style={s.errorText}>{errorText}</Text>
+            <View style={s.errorRow}>
+              <MaterialCommunityIcons name="alert-circle-outline" size={20} color={C.danger} />
+              <Text style={s.errorText}>{errorText}</Text>
+            </View>
+            {Platform.OS === "android" && platformToAuthKey(inspected?.platform ?? detectedPlatform) && (
+              <Pressable
+                disabled={busy}
+                onPress={() => {
+                  const p = inspected?.platform ?? detectedPlatform;
+                  const authKey = platformToAuthKey(p);
+                  if (authKey && p) void handleConnectPlatform(authKey, p);
+                }}
+                style={({ pressed }) => [s.errorAuthBtn, pressed && s.pressed]}
+              >
+                <MaterialCommunityIcons name="shield-key-outline" size={16} color={C.white} />
+                <Text style={s.errorAuthBtnText}>
+                  منح سماح لـ {inspected?.platform ?? detectedPlatform} (تسجيل الدخول)
+                </Text>
+              </Pressable>
+            )}
           </View>
         )}
 
@@ -706,6 +779,67 @@ export default function HomeScreen() {
             />
           </View>
         </View>
+
+        {/* Platform Access & Permissions Card */}
+        {Platform.OS === "android" && (
+          <View style={s.authCard}>
+            <View style={s.authHeader}>
+              <MaterialCommunityIcons name="shield-check-outline" size={18} color={C.greenDark} />
+              <View style={s.prefCopy}>
+                <Text style={s.prefTitle}>تصاريح السوشيال ميديا والهاتف</Text>
+                <Text style={s.prefDesc}>
+                  اربط حساباتك لمنح التطبيق الصلاحية الكاملة لتحميل الفيديوهات الخاصة والمقيّدة من كل المنصات (اضغط مطولًا لفصل الجلسة).
+                </Text>
+              </View>
+            </View>
+            <View style={s.authGrid}>
+              {AUTH_PLATFORMS.map((item) => {
+                const connected = Boolean(connectedPlatforms[item.key]);
+                return (
+                  <Pressable
+                    key={item.key}
+                    disabled={busy}
+                    onPress={() => void handleConnectPlatform(item.key, item.label)}
+                    onLongPress={() => {
+                      if (connected) void handleDisconnectPlatform(item.key, item.label);
+                    }}
+                    style={({ pressed }) => [
+                      s.authChip,
+                      connected && s.authChipConnected,
+                      pressed && s.pressed,
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name={connected ? "check-circle" : (item.icon as never)}
+                      size={15}
+                      color={connected ? C.white : C.greenDark}
+                    />
+                    <Text style={[s.authChipText, connected && s.authChipTextConnected]}>
+                      {item.label} {connected ? "· متصل" : ""}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+              <Pressable
+                onPress={() => void handleRequestMediaPermission()}
+                style={({ pressed }) => [
+                  s.authChip,
+                  mediaPermGranted === true && s.authChipConnected,
+                  pressed && s.pressed,
+                ]}
+              >
+                <MaterialCommunityIcons
+                  name={mediaPermGranted === true ? "folder-check" : "folder-lock-open-outline"}
+                  size={15}
+                  color={mediaPermGranted === true ? C.white : C.greenDark}
+                />
+                <Text style={[s.authChipText, mediaPermGranted === true && s.authChipTextConnected]}>
+                  إذن المعرض {mediaPermGranted === true ? "· ممنوح" : ""}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
 
         {/* Share hint */}
         <View style={s.shareHint}>
@@ -818,8 +952,11 @@ const s = StyleSheet.create({
   pressed: { opacity: 0.83, transform: [{ scale: 0.99 }] },
   disabled: { opacity: 0.55 },
 
-  errorBox: { backgroundColor: C.dangerBg, borderRadius: 13, paddingHorizontal: 12, paddingVertical: 11, flexDirection: "row-reverse", alignItems: "flex-start", gap: 9 },
+  errorBox: { backgroundColor: C.dangerBg, borderRadius: 13, paddingHorizontal: 12, paddingVertical: 11, gap: 9 },
+  errorRow: { flexDirection: "row-reverse", alignItems: "flex-start", gap: 9 },
   errorText: { color: C.danger, flex: 1, fontSize: 11, lineHeight: 18, textAlign: "right" },
+  errorAuthBtn: { alignSelf: "flex-end", flexDirection: "row-reverse", alignItems: "center", gap: 6, backgroundColor: C.green, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8 },
+  errorAuthBtnText: { color: C.white, fontSize: 11, fontWeight: "700" },
   statusBox: { gap: 8, paddingHorizontal: 3 },
   statusLine: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between", gap: 8 },
   statusText: { color: C.greenDark, fontSize: 11, fontWeight: "600", textAlign: "right", flex: 1 },
@@ -830,8 +967,16 @@ const s = StyleSheet.create({
   prefRow: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between", gap: 10 },
   prefCopy: { flex: 1, gap: 2 },
   prefTitle: { color: C.ink, fontSize: 12, fontWeight: "700", textAlign: "right" },
-  prefDesc: { color: C.muted, fontSize: 10, textAlign: "right" },
+  prefDesc: { color: C.muted, fontSize: 10, textAlign: "right", lineHeight: 15 },
   prefDivider: { height: 1, backgroundColor: C.line },
+
+  authCard: { backgroundColor: C.white, borderColor: "#D3E8DB", borderWidth: 1, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 12, gap: 10 },
+  authHeader: { flexDirection: "row-reverse", alignItems: "flex-start", gap: 9 },
+  authGrid: { flexDirection: "row-reverse", flexWrap: "wrap", gap: 8 },
+  authChip: { flexDirection: "row-reverse", alignItems: "center", gap: 5, borderRadius: 14, borderWidth: 1, borderColor: "#CDE2D6", backgroundColor: "#F3F9F6", paddingHorizontal: 11, paddingVertical: 7 },
+  authChipConnected: { backgroundColor: C.green, borderColor: C.green },
+  authChipText: { color: C.greenDark, fontSize: 11, fontWeight: "700" },
+  authChipTextConnected: { color: C.white },
 
   shareHint: { backgroundColor: "#EEF3EF", borderRadius: 17, paddingHorizontal: 12, paddingVertical: 11, flexDirection: "row-reverse", alignItems: "center", gap: 11 },
   shareIcon: { width: 38, height: 38, borderRadius: 13, backgroundColor: "#DCEDE4", alignItems: "center", justifyContent: "center" },

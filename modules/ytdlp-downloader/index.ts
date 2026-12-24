@@ -29,6 +29,10 @@ export type NativeUpdateResult = {
   version: string;
 };
 
+export type SocialAuthPlatform = "instagram" | "youtube" | "tiktok" | "facebook" | "x";
+
+export type ConnectedPlatformsMap = Partial<Record<SocialAuthPlatform, boolean>>;
+
 type NativeYtdlpModule = {
   getEngineVersion(): Promise<string>;
   updateEngine(channel: string): Promise<NativeUpdateResult>;
@@ -36,6 +40,9 @@ type NativeYtdlpModule = {
   downloadVideo(url: string, quality: string, outputDir: string, processId: string): Promise<NativeDownloadResult>;
   cancelDownload(processId: string): Promise<boolean>;
   getClipboardText(): Promise<string>;
+  getConnectedPlatforms(): Promise<ConnectedPlatformsMap>;
+  openPlatformLogin(platform: SocialAuthPlatform): Promise<ConnectedPlatformsMap>;
+  disconnectPlatform(platform: SocialAuthPlatform): Promise<ConnectedPlatformsMap>;
   addListener?(eventName: string, listener: (event: NativeDownloadProgressEvent) => void): { remove(): void };
 };
 

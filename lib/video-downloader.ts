@@ -158,6 +158,44 @@ export async function getDownloaderEngineVersion(): Promise<string> {
   }
 }
 
+export async function getConnectedSocialPlatforms(): Promise<Partial<Record<"instagram" | "youtube" | "tiktok" | "facebook" | "x", boolean>>> {
+  if (!YtdlpDownloader?.getConnectedPlatforms) return {};
+  try {
+    return await YtdlpDownloader.getConnectedPlatforms();
+  } catch {
+    return {};
+  }
+}
+
+export async function authorizeSocialPlatform(
+  platform: "instagram" | "youtube" | "tiktok" | "facebook" | "x",
+): Promise<Partial<Record<"instagram" | "youtube" | "tiktok" | "facebook" | "x", boolean>>> {
+  if (!YtdlpDownloader?.openPlatformLogin) {
+    throw new Error("تسجيل الدخول للمنصات متاح داخل تطبيق Android المثبت (APK).");
+  }
+  return YtdlpDownloader.openPlatformLogin(platform);
+}
+
+export async function disconnectSocialPlatform(
+  platform: "instagram" | "youtube" | "tiktok" | "facebook" | "x",
+): Promise<Partial<Record<"instagram" | "youtube" | "tiktok" | "facebook" | "x", boolean>>> {
+  if (!YtdlpDownloader?.disconnectPlatform) return {};
+  return YtdlpDownloader.disconnectPlatform(platform);
+}
+
+export function platformToAuthKey(
+  platform: VideoPlatform | null | undefined,
+): "instagram" | "youtube" | "tiktok" | "facebook" | "x" | null {
+  switch (platform) {
+    case "Instagram": return "instagram";
+    case "YouTube": return "youtube";
+    case "TikTok": return "tiktok";
+    case "Facebook": return "facebook";
+    case "X": return "x";
+    default: return null;
+  }
+}
+
 export async function readDeviceClipboard(): Promise<string> {
   if (YtdlpDownloader) {
     try {

@@ -10,7 +10,9 @@ import {
   buildQualityOptions,
   formatDuration,
   formatFileSize,
+  getConnectedSocialPlatforms,
   isAudioQuality,
+  platformToAuthKey,
   qualityDisplayLabel,
   sanitizeTitle,
 } from "../lib/video-downloader";
@@ -56,6 +58,16 @@ describe("video-downloader helpers", () => {
     expect(qualityDisplayLabel("best")).toBe("أفضل جودة");
     expect(qualityDisplayLabel("audio-mp3")).toBe("صوت MP3");
     expect(sanitizeTitle('Video: "Test"/Part\\1?')).toBe("Video Test Part 1");
+  });
+
+  it("maps video platforms to native auth keys cleanly", async () => {
+    expect(platformToAuthKey("Instagram")).toBe("instagram");
+    expect(platformToAuthKey("YouTube")).toBe("youtube");
+    expect(platformToAuthKey("TikTok")).toBe("tiktok");
+    expect(platformToAuthKey("Facebook")).toBe("facebook");
+    expect(platformToAuthKey("X")).toBe("x");
+    expect(platformToAuthKey("منصة أخرى")).toBeNull();
+    await expect(getConnectedSocialPlatforms()).resolves.toEqual({});
   });
 });
 
