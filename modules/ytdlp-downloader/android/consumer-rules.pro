@@ -1,0 +1,3 @@
+-keep class com.yausername.** { *; }
+-keep class expo.modules.ytdlpdownloader.** { *; }
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod

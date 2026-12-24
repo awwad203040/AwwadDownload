@@ -7,10 +7,10 @@ type KnownPlatform = Exclude<VideoPlatform, "منصة أخرى" | "الجهاز"
 
 const PLATFORM_HOSTS: Record<KnownPlatform, string[]> = {
   YouTube: ["youtube.com", "youtu.be", "youtube-nocookie.com"],
-  Instagram: ["instagram.com"],
-  Facebook: ["facebook.com", "fb.watch"],
+  Instagram: ["instagram.com", "instagr.am"],
+  Facebook: ["facebook.com", "fb.watch", "fb.com"],
   Messenger: ["messenger.com", "m.me"],
-  X: ["x.com", "twitter.com"],
+  X: ["x.com", "twitter.com", "t.co"],
   TikTok: ["tiktok.com", "douyin.com"],
   Threads: ["threads.net"],
   Vimeo: ["vimeo.com"],

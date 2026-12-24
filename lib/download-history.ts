@@ -16,6 +16,8 @@ export type DownloadRecord = {
   progress: number;
   localUri?: string;
   mediaAssetId?: string;
+  mediaKind?: "video" | "audio";
+  thumbnail?: string;
   error?: string;
 };
 
@@ -35,7 +37,7 @@ export async function loadDownloadHistory(): Promise<void> {
           const parsed = JSON.parse(stored) as DownloadRecord[];
           records = Array.isArray(parsed)
             ? parsed.filter((item) => item && typeof item.id === "string" && typeof item.localUri === "string")
-              .map((item) => ({ ...item, sourceUrl: "local-import" }))
+              .map((item) => ({ ...item, sourceUrl: typeof item.sourceUrl === "string" ? item.sourceUrl : "local-import" }))
             : [];
           return persist().catch(() => undefined);
         }

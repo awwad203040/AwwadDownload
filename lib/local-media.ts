@@ -12,6 +12,7 @@ const MIME_EXTENSIONS: Record<string, string> = {
 const EXTENSION_MIME_TYPES: Record<string, string> = {
   mp4: "video/mp4", m4v: "video/x-m4v", mov: "video/quicktime", webm: "video/webm",
   mkv: "video/x-matroska", "3gp": "video/3gpp", avi: "video/x-msvideo", ts: "video/mp2t",
+  mp3: "audio/mpeg", m4a: "audio/mp4",
 };
 
 export function getVideoMimeType(uri: string): string {

@@ -26,22 +26,23 @@ function VideoPlayer({ uri, onClose }: { uri: string; onClose: () => void }) {
 
 function DownloadRow({ record, onPlay, onDelete }: { record: DownloadRecord; onPlay: () => void; onDelete: () => void }) {
   const date = new Date(record.createdAt).toLocaleDateString("ar", { day: "numeric", month: "short" });
+  const isAudio = record.mediaKind === "audio" || /\.(?:mp3|m4a)$/i.test(record.localUri || "");
   const share = async () => {
     if (!record.localUri) return;
-    if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(record.localUri, { mimeType: getVideoMimeType(record.localUri), dialogTitle: "مشاركة الفيديو" });
+    if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(record.localUri, { mimeType: getVideoMimeType(record.localUri), dialogTitle: isAudio ? "مشاركة الملف الصوتي" : "مشاركة الفيديو" });
     else await Share.share({ url: record.localUri, message: record.title });
   };
   return (
     <View style={s.item}>
       <View style={[s.itemIcon, record.state === "completed" ? s.itemReady : s.itemPending]}>
-        <MaterialCommunityIcons name={getPlatformGlyph(record.platform) as never} size={22} color={record.state === "completed" ? C.green : "#B37B43"} />
+        <MaterialCommunityIcons name={(isAudio ? "music-note" : getPlatformGlyph(record.platform)) as never} size={22} color={record.state === "completed" ? C.green : "#B37B43"} />
       </View>
       <View style={s.itemMain}>
         <Text style={s.itemTitle} numberOfLines={2}>{record.title}</Text>
         <View style={s.itemMeta}><Text style={s.metaText}>{record.platform}</Text><View style={s.metaDot} /><Text style={s.metaText}>{date}</Text><View style={s.metaDot} /><Text style={s.metaText}>{record.quality}</Text></View>
         {record.state === "downloading" && <View style={s.itemState}><View style={s.tinyTrack}><View style={[s.tinyFill, { width: `${Math.max(record.progress, 4)}%` }]} /></View><Text style={s.stateText}>قيد التنزيل · {record.progress}%</Text></View>}
         {record.state === "failed" && <Text style={s.failedText} numberOfLines={2}>{record.error || "تعذر التنزيل"}</Text>}
-        {record.state === "completed" && <Text style={s.doneText}>محفوظ على الجهاز</Text>}
+        {record.state === "completed" && <Text style={s.doneText}>{isAudio ? "ملف صوتي محفوظ" : "محفوظ على الجهاز"}</Text>}
       </View>
       <View style={s.actions}>
         {record.state === "completed" && record.localUri && <Pressable onPress={onPlay} hitSlop={7} style={s.actionButton}><MaterialCommunityIcons name="play" size={18} color={C.green} /></Pressable>}
@@ -66,12 +67,12 @@ export default function HistoryScreen() {
   return (
     <ScreenContainer edges={["top", "left", "right"]} style={{ backgroundColor: C.paper }}>
       <ScrollView contentContainerStyle={s.page} showsVerticalScrollIndicator={false}>
-        <View style={s.header}><View style={s.headerMark}><MaterialCommunityIcons name="history" size={22} color={C.white} /></View><View style={{ flex: 1 }}><Text style={s.title}>سجل الفيديوهات</Text><Text style={s.subtitle}>فيديوهاتك المحفوظة على هذا الجهاز</Text></View><View style={s.count}><Text style={s.countText}>{records.length}</Text></View></View>
+        <View style={s.header}><View style={s.headerMark}><MaterialCommunityIcons name="history" size={22} color={C.white} /></View><View style={{ flex: 1 }}><Text style={s.title}>سجل التنزيلات</Text><Text style={s.subtitle}>ملفاتك المحفوظة على هذا الجهاز</Text></View><View style={s.count}><Text style={s.countText}>{records.length}</Text></View></View>
         {records.length === 0 ? (
           <View style={s.emptyCard}>
             <View style={s.emptyIcon}><MaterialCommunityIcons name="download-box-outline" size={38} color={C.green} /></View>
             <Text style={s.emptyTitle}>لا توجد تنزيلات بعد</Text>
-          <Text style={s.emptyCopy}>عند استيراد فيديو محفوظ لديك، ستجده هنا لتشغيله أو مشاركته أو حذفه.</Text>
+          <Text style={s.emptyCopy}>عند تحميل أي فيديو أو مقطع صوتي من السوشيال ميديا، ستجده هنا للتشغيل والمشاركة والحذف.</Text>
           </View>
         ) : (
           <>
