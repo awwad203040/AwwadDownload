@@ -30,14 +30,29 @@ class YtdlpDownloaderModule : Module() {
 
     Events("onDownloadProgress")
 
+    OnDestroy {
+      try {
+        executor.shutdownNow()
+      } catch (_: Throwable) {
+      }
+    }
+
     AsyncFunction("getEngineVersion") { promise: Promise ->
+      if (!initialized) {
+        promise.resolve("")
+        return@AsyncFunction
+      }
       executor.execute {
         try {
-          ensureInitialized()
-          val version = YoutubeDL.getInstance().version(context.applicationContext) ?: ""
+          val appCtx = appContext.reactContext?.applicationContext
+          val version = if (appCtx != null) {
+            YoutubeDL.getInstance().version(appCtx) ?: ""
+          } else {
+            ""
+          }
           promise.resolve(version)
-        } catch (e: Exception) {
-          promise.reject("YTDLP_INIT_ERROR", friendlyError(e), e)
+        } catch (_: Throwable) {
+          promise.resolve("")
         }
       }
     }
@@ -59,8 +74,8 @@ class YtdlpDownloaderModule : Module() {
               "version" to version
             )
           )
-        } catch (e: Exception) {
-          promise.reject("YTDLP_UPDATE_ERROR", friendlyError(e), e)
+        } catch (t: Throwable) {
+          promise.reject("YTDLP_UPDATE_ERROR", friendlyError(t), t)
         }
       }
     }
@@ -88,8 +103,8 @@ class YtdlpDownloaderModule : Module() {
               "heights" to heights
             )
           )
-        } catch (e: Exception) {
-          promise.reject("YTDLP_INSPECT_ERROR", friendlyError(e), e)
+        } catch (t: Throwable) {
+          promise.reject("YTDLP_INSPECT_ERROR", friendlyError(t), t)
         }
       }
     }
@@ -122,10 +137,13 @@ class YtdlpDownloaderModule : Module() {
               "size" to outputFile.length().toDouble()
             )
           )
-        } catch (e: Exception) {
-          val dirPath = outputDir.removePrefix("file://").trimEnd('/')
-          cleanupProcessFiles(File(dirPath), processId)
-          promise.reject("YTDLP_DOWNLOAD_ERROR", friendlyError(e), e)
+        } catch (t: Throwable) {
+          try {
+            val dirPath = outputDir.removePrefix("file://").trimEnd('/')
+            cleanupProcessFiles(File(dirPath), processId)
+          } catch (_: Throwable) {
+          }
+          promise.reject("YTDLP_DOWNLOAD_ERROR", friendlyError(t), t)
         }
       }
     }
@@ -134,7 +152,7 @@ class YtdlpDownloaderModule : Module() {
       try {
         val stopped = YoutubeDL.getInstance().destroyProcessById(processId)
         promise.resolve(stopped)
-      } catch (_: Exception) {
+      } catch (_: Throwable) {
         promise.resolve(false)
       }
     }
@@ -142,15 +160,16 @@ class YtdlpDownloaderModule : Module() {
     AsyncFunction("getClipboardText") { promise: Promise ->
       Handler(Looper.getMainLooper()).post {
         try {
-          val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+          val ctx = appContext.reactContext
+          val clipboard = ctx?.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
           val clip = clipboard?.primaryClip
-          val text = if (clip != null && clip.itemCount > 0) {
-            clip.getItemAt(0).coerceToText(context)?.toString()?.trim() ?: ""
+          val text = if (ctx != null && clip != null && clip.itemCount > 0) {
+            clip.getItemAt(0).coerceToText(ctx)?.toString()?.trim() ?: ""
           } else {
             ""
           }
           promise.resolve(text)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
           promise.resolve("")
         }
       }
@@ -164,13 +183,13 @@ class YtdlpDownloaderModule : Module() {
       val appCtx = context.applicationContext
       try {
         YoutubeDL.getInstance().init(appCtx)
-      } catch (e: Exception) {
-        val msg = e.message?.lowercase() ?: ""
-        if ("already" !in msg && "exist" !in msg) throw e
+      } catch (t: Throwable) {
+        val msg = t.message?.lowercase() ?: ""
+        if ("already" !in msg && "exist" !in msg) throw t
       }
       try {
         FFmpeg.getInstance().init(appCtx)
-      } catch (_: Exception) {
+      } catch (_: Throwable) {
         // Basic downloads without muxing/transcoding can still proceed
       }
       initialized = true
@@ -205,14 +224,8 @@ class YtdlpDownloaderModule : Module() {
     }
   }
 
-  private fun executeDownloadWithFallbacks(
-    url: String,
-    quality: String,
-    outputTemplate: String,
-    processId: String
-  ) = try {
-    val req = buildDownloadRequest(url, quality, outputTemplate, null)
-    YoutubeDL.getInstance().execute(req, processId) { progress, etaInSeconds, line ->
+  private fun emitProgress(processId: String, progress: Float, etaInSeconds: Long, line: String) {
+    try {
       sendEvent(
         "onDownloadProgress",
         mapOf(
@@ -222,8 +235,21 @@ class YtdlpDownloaderModule : Module() {
           "line" to line
         )
       )
+    } catch (_: Throwable) {
     }
-  } catch (firstError: Exception) {
+  }
+
+  private fun executeDownloadWithFallbacks(
+    url: String,
+    quality: String,
+    outputTemplate: String,
+    processId: String
+  ) = try {
+    val req = buildDownloadRequest(url, quality, outputTemplate, null)
+    YoutubeDL.getInstance().execute(req, processId) { progress, etaInSeconds, line ->
+      emitProgress(processId, progress, etaInSeconds, line)
+    }
+  } catch (firstError: Throwable) {
     if (isYouTubeUrl(url) && !isCancelledError(firstError)) {
       val fallbackFormat = if (quality == "audio-mp3" || quality == "audio-m4a") quality else "fallback-mp4"
       val retryReq = buildDownloadRequest(
@@ -233,15 +259,7 @@ class YtdlpDownloaderModule : Module() {
         "youtube:player_client=android_vr,web_safari,ios"
       )
       YoutubeDL.getInstance().execute(retryReq, processId) { progress, etaInSeconds, line ->
-        sendEvent(
-          "onDownloadProgress",
-          mapOf(
-            "processId" to processId,
-            "progress" to progress.toDouble(),
-            "etaSeconds" to etaInSeconds.toDouble(),
-            "line" to line
-          )
-        )
+        emitProgress(processId, progress, etaInSeconds, line)
       }
     } else {
       throw firstError
@@ -372,18 +390,24 @@ class YtdlpDownloaderModule : Module() {
         }
         break
       }
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
       return current
     }
     return current
   }
 
-  private fun isCancelledError(e: Exception): Boolean {
+  private fun isCancelledError(e: Throwable): Boolean {
     val msg = e.message?.lowercase() ?: ""
     return "cancel" in msg || "destroy" in msg || "sigkill" in msg || "sigterm" in msg || "interrupted" in msg
   }
 
-  private fun friendlyError(e: Exception): String {
+  private fun friendlyError(e: Throwable): String {
+    if (e is OutOfMemoryError) {
+      return "الذاكرة المتاحة غير كافية أثناء تجهيز الفيديو. أغلق التطبيقات المفتوحة ثم أعد المحاولة."
+    }
+    if (e is LinkageError) {
+      return "تعذّر تهيئة مكتبة التحميل على هذا الجهاز."
+    }
     val msg = e.message ?: ""
     val lower = msg.lowercase()
     return when {

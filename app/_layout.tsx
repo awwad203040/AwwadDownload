@@ -1,12 +1,12 @@
 import "@/global.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Stack } from "expo-router";
+import { Stack, type ErrorBoundaryProps } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { ShareIntentProvider } from "expo-share-intent";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "react-native-reanimated";
-import { Platform } from "react-native";
+import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import "@/lib/_core/nativewind-pressable";
 import { ThemeProvider } from "@/lib/theme-provider";
 import {
@@ -26,6 +26,25 @@ const DEFAULT_WEB_FRAME: Rect = { x: 0, y: 0, width: 0, height: 0 };
 export const unstable_settings = {
   anchor: "(tabs)",
 };
+
+export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
+  return (
+    <View style={{ flex: 1, backgroundColor: "#0f172a", justifyContent: "center", padding: 24 }}>
+      <Text style={{ color: "#f8fafc", fontSize: 20, fontWeight: "700", textAlign: "right", marginBottom: 12 }}>
+        حدث خطأ غير متوقع في التطبيق
+      </Text>
+      <ScrollView style={{ maxHeight: 200, backgroundColor: "#1e293b", borderRadius: 12, padding: 12, marginBottom: 16 }}>
+        <Text style={{ color: "#fca5a5", fontSize: 13 }}>{error?.message || "Unknown error"}</Text>
+      </ScrollView>
+      <Pressable
+        onPress={retry}
+        style={{ backgroundColor: "#2563eb", borderRadius: 12, paddingVertical: 14, alignItems: "center" }}
+      >
+        <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "700" }}>إعادة المحاولة</Text>
+      </Pressable>
+    </View>
+  );
+}
 
 export default function RootLayout() {
   const initialInsets = initialWindowMetrics?.insets ?? DEFAULT_WEB_INSETS;

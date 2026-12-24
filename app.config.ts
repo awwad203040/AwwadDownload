@@ -71,7 +71,7 @@ const config: ExpoConfig = {
   updates: {
     enabled: true,
     url: `${updatesBaseUrl}/api/updates`,
-    checkAutomatically: "ON_LOAD",
+    checkAutomatically: "NEVER",
     fallbackToCacheTimeout: 0,
   },
   extra: publicRuntime,
@@ -95,7 +95,7 @@ const config: ExpoConfig = {
     },
     predictiveBackGestureEnabled: false,
     package: env.androidPackage,
-    versionCode: Math.max(22, Number.parseInt(process.env.GITHUB_RUN_NUMBER ?? "22", 10) || 22),
+    versionCode: Math.max(23, Number.parseInt(process.env.GITHUB_RUN_NUMBER ?? "23", 10) || 23),
     permissions: ["POST_NOTIFICATIONS"],
     intentFilters: [
       {
@@ -157,6 +157,8 @@ const config: ExpoConfig = {
           buildArchs: ["armeabi-v7a", "arm64-v8a"],
           minSdkVersion: 24,
           targetSdkVersion: 35,
+          enableMinifyInReleaseBuilds: false,
+          enableShrinkResourcesInReleaseBuilds: false,
           packagingOptions: {
             doNotStrip: ["**/*.zip.so"],
           },

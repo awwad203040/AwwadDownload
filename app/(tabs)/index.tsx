@@ -10,7 +10,7 @@ import * as MediaLibrary from "expo-media-library/legacy";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useShareIntentContext } from "expo-share-intent";
 import * as Updates from "expo-updates";
-import { applyAvailableUpdate, currentBundleLabel } from "@/lib/app-update";
+import { currentBundleLabel } from "@/lib/app-update";
 import { ScreenContainer } from "@/components/screen-container";
 import { addDownload, loadDownloadHistory, updateDownload, type DownloadRecord } from "@/lib/download-history";
 import { classifyDirectFileUrl, downloadDirectFile, type DirectDownloadHandle, type DirectFileInfo } from "@/lib/direct-file";
@@ -109,12 +109,6 @@ export default function HomeScreen() {
       if (map[AUTO_GALLERY_KEY] === "no") setSaveToGallery(false);
       if (map[AUTO_SHARE_DL_KEY] === "yes") setAutoDownloadOnShare(true);
     }).catch(() => undefined);
-  }, []);
-
-  useEffect(() => {
-    void applyAvailableUpdate(Updates, () => {
-      setStatusText("وُجد تحديث للتطبيق؛ يجري تطبيقه الآن وإعادة فتح التطبيق تلقائيًا…");
-    });
   }, []);
 
   const toggleGalleryPref = (value: boolean) => {
