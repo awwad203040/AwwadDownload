@@ -2,9 +2,7 @@ package expo.modules.ytdlpdownloader
 
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
@@ -32,8 +30,6 @@ class YtdlpDownloaderModule : Module() {
   private val initLock = Any()
   @Volatile
   private var initialized = false
-  @Volatile
-  private var pendingLoginPromise: Promise? = null
 
   override fun definition() = ModuleDefinition {
     Name("YtdlpDownloader")
@@ -44,21 +40,6 @@ class YtdlpDownloaderModule : Module() {
       try {
         executor.shutdownNow()
       } catch (_: Throwable) {
-      }
-      pendingLoginPromise = null
-    }
-
-    OnActivityResult { _, payload ->
-      if (payload.requestCode == LOGIN_REQUEST_CODE) {
-        val promise = pendingLoginPromise
-        pendingLoginPromise = null
-        val appCtx = appContext.reactContext?.applicationContext
-        if (appCtx != null) {
-          CookieSyncManager.syncFromWebView(appCtx)
-          promise?.resolve(CookieSyncManager.getConnectedPlatformsMap(appCtx))
-        } else {
-          promise?.resolve(emptyMap<String, Boolean>())
-        }
       }
     }
 
@@ -88,14 +69,10 @@ class YtdlpDownloaderModule : Module() {
       }
       Handler(Looper.getMainLooper()).post {
         try {
-          pendingLoginPromise?.resolve(CookieSyncManager.getConnectedPlatformsMap(activity.applicationContext))
-          pendingLoginPromise = promise
-          val intent = Intent(activity, PlatformLoginActivity::class.java).apply {
-            putExtra(PlatformLoginActivity.EXTRA_PLATFORM, platform)
+          PlatformLoginDialog.show(activity, platform) { connectedMap ->
+            promise.resolve(connectedMap)
           }
-          activity.startActivityForResult(intent, LOGIN_REQUEST_CODE)
         } catch (t: Throwable) {
-          pendingLoginPromise = null
           promise.reject("YTDLP_LOGIN_ERROR", t.message ?: "تعذّر فتح نافذة تسجيل الدخول.", t)
         }
       }
@@ -263,52 +240,23 @@ class YtdlpDownloaderModule : Module() {
     }
   }
 
-  private fun getAppVersionCode(appCtx: Context): Long {
-    return try {
-      val info = appCtx.packageManager.getPackageInfo(appCtx.packageName, 0)
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
-    } catch (_: Throwable) {
-      0L
-    }
-  }
-
-  private fun syncBundledYtdlpIfUpgraded(appCtx: Context) {
-    try {
-      val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-      val currentCode = getAppVersionCode(appCtx)
-      val syncedCode = prefs.getLong(KEY_SYNCED_VERSION_CODE, -1L)
-      if (currentCode > 0 && syncedCode == currentCode) return
-
-      val ytdlpDir = File(File(appCtx.noBackupFilesDir, YoutubeDL.baseName), YoutubeDL.ytdlpDirName)
-      if (!ytdlpDir.exists()) ytdlpDir.mkdirs()
-      val ytdlpBinary = File(ytdlpDir, YoutubeDL.ytdlpBin)
-      val resId = appCtx.resources.getIdentifier("ytdlp", "raw", appCtx.packageName)
-      if (resId != 0) {
-        appCtx.resources.openRawResource(resId).use { input ->
-          FileOutputStream(ytdlpBinary, false).use { out ->
-            input.copyTo(out)
-          }
-        }
-        ytdlpBinary.setExecutable(true)
-        prefs.edit().putLong(KEY_SYNCED_VERSION_CODE, currentCode).apply()
-      }
-    } catch (_: Throwable) {
-    }
-  }
-
   private fun maybeAutoUpdateYtdlp(appCtx: Context) {
     try {
-      val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-      val lastAttempt = prefs.getLong(KEY_LAST_AUTO_UPDATE_MS, 0L)
-      val now = System.currentTimeMillis()
-      if (now - lastAttempt < 12 * 3600 * 1000L) return
-
       val currentVersion = YoutubeDL.getInstance().version(appCtx) ?: ""
       val needsFreshUpdate = currentVersion.isBlank() || currentVersion.startsWith("2025.") || currentVersion < "2026.12"
       if (!needsFreshUpdate) return
 
+      val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      val lastAttempt = prefs.getLong(KEY_LAST_AUTO_UPDATE_MS, 0L)
+      val now = System.currentTimeMillis()
+      if (now - lastAttempt < 5 * 60 * 1000L) return
+
       prefs.edit().putLong(KEY_LAST_AUTO_UPDATE_MS, now).apply()
-      YoutubeDL.getInstance().updateYoutubeDL(appCtx, YoutubeDL.UpdateChannel.STABLE)
+      try {
+        YoutubeDL.getInstance().updateYoutubeDL(appCtx, YoutubeDL.UpdateChannel.STABLE)
+      } catch (_: Throwable) {
+        YoutubeDL.getInstance().updateYoutubeDL(appCtx, YoutubeDL.UpdateChannel.NIGHTLY)
+      }
     } catch (_: Throwable) {
     }
   }
@@ -318,7 +266,6 @@ class YtdlpDownloaderModule : Module() {
     synchronized(initLock) {
       if (initialized) return
       val appCtx = context.applicationContext
-      syncBundledYtdlpIfUpgraded(appCtx)
       try {
         YoutubeDL.getInstance().init(appCtx)
       } catch (t: Throwable) {
@@ -816,9 +763,7 @@ class YtdlpDownloaderModule : Module() {
   }
 
   companion object {
-    private const val LOGIN_REQUEST_CODE = 24091
     private const val PREFS_NAME = "ytdlp_module_prefs"
-    private const val KEY_SYNCED_VERSION_CODE = "synced_version_code"
     private const val KEY_LAST_AUTO_UPDATE_MS = "last_auto_update_ms"
     private const val MOBILE_USER_AGENT =
       "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"

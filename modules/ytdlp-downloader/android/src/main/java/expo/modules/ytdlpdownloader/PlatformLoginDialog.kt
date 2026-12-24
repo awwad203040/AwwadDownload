@@ -2,13 +2,15 @@ package expo.modules.ytdlpdownloader
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.Dialog
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.os.Bundle
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -20,21 +22,19 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 
-class PlatformLoginActivity : Activity() {
-  private var platformKey: String = "instagram"
-  private lateinit var webView: WebView
-  private lateinit var statusLabel: TextView
-  private lateinit var progressBar: ProgressBar
-  private lateinit var saveBtn: Button
-
+object PlatformLoginDialog {
   @SuppressLint("SetJavaScriptEnabled")
-  override fun onCreate(savedInstanceState: Bundle?) {
-    super.onCreate(savedInstanceState)
-
-    platformKey = intent.getStringExtra(EXTRA_PLATFORM) ?: "instagram"
+  fun show(activity: Activity, platformKey: String, onComplete: (Map<String, Boolean>) -> Unit) {
     val spec = CookieSyncManager.findPlatform(platformKey) ?: CookieSyncManager.PLATFORMS.first()
+    val appCtx = activity.applicationContext
 
-    val root = LinearLayout(this).apply {
+    val dialog = Dialog(activity, android.R.style.Theme_DeviceDefault_Light_NoActionBar_Fullscreen)
+    dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+
+    val density = activity.resources.displayMetrics.density
+    fun dp(value: Int): Int = (value * density).toInt()
+
+    val root = LinearLayout(activity).apply {
       orientation = LinearLayout.VERTICAL
       setBackgroundColor(Color.WHITE)
       layoutParams = ViewGroup.LayoutParams(
@@ -44,14 +44,14 @@ class PlatformLoginActivity : Activity() {
       fitsSystemWindows = true
     }
 
-    val header = LinearLayout(this).apply {
+    val header = LinearLayout(activity).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
       setBackgroundColor(Color.parseColor("#0D3B31"))
       setPadding(dp(12), dp(10), dp(12), dp(10))
     }
 
-    val closeBtn = Button(this).apply {
+    val closeBtn = Button(activity).apply {
       text = "إغلاق"
       setTextColor(Color.WHITE)
       textSize = 13f
@@ -61,10 +61,10 @@ class PlatformLoginActivity : Activity() {
         setColor(Color.parseColor("#24584C"))
       }
       setPadding(dp(12), dp(6), dp(12), dp(6))
-      setOnClickListener { finishAndSave() }
+      setOnClickListener { dialog.dismiss() }
     }
 
-    val titleCol = LinearLayout(this).apply {
+    val titleCol = LinearLayout(activity).apply {
       orientation = LinearLayout.VERTICAL
       layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
         marginStart = dp(10)
@@ -72,7 +72,7 @@ class PlatformLoginActivity : Activity() {
       }
     }
 
-    val titleView = TextView(this).apply {
+    val titleView = TextView(activity).apply {
       text = "منح سماح لـ ${spec.label}"
       setTextColor(Color.WHITE)
       textSize = 15f
@@ -80,7 +80,7 @@ class PlatformLoginActivity : Activity() {
       gravity = Gravity.END
     }
 
-    statusLabel = TextView(this).apply {
+    val statusLabel = TextView(activity).apply {
       text = "سجّل الدخول ثم اضغط «حفظ والعودة»"
       setTextColor(Color.parseColor("#BFE6D7"))
       textSize = 11f
@@ -90,7 +90,7 @@ class PlatformLoginActivity : Activity() {
     titleCol.addView(titleView)
     titleCol.addView(statusLabel)
 
-    saveBtn = Button(this).apply {
+    val saveBtn = Button(activity).apply {
       text = "حفظ والعودة"
       setTextColor(Color.WHITE)
       textSize = 13f
@@ -101,20 +101,20 @@ class PlatformLoginActivity : Activity() {
         setColor(Color.parseColor("#18886E"))
       }
       setPadding(dp(14), dp(6), dp(14), dp(6))
-      setOnClickListener { finishAndSave() }
+      setOnClickListener { dialog.dismiss() }
     }
 
     header.addView(closeBtn)
     header.addView(titleCol)
     header.addView(saveBtn)
 
-    progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+    val progressBar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
       max = 100
       visibility = View.GONE
       layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3))
     }
 
-    webView = WebView(this).apply {
+    val webView = WebView(activity).apply {
       layoutParams = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         0,
@@ -155,8 +155,8 @@ class PlatformLoginActivity : Activity() {
 
       override fun onPageFinished(view: WebView?, url: String?) {
         super.onPageFinished(view, url)
-        CookieSyncManager.syncFromWebView(applicationContext)
-        if (CookieSyncManager.isPlatformConnected(applicationContext, spec)) {
+        CookieSyncManager.syncFromWebView(appCtx)
+        if (CookieSyncManager.isPlatformConnected(appCtx, spec)) {
           statusLabel.text = "تم ربط حساب ${spec.label} بنجاح ✓ اضغط «حفظ والعودة»"
           statusLabel.setTextColor(Color.parseColor("#86EFAC"))
           saveBtn.text = "تم ✓ حفظ والعودة"
@@ -171,40 +171,30 @@ class PlatformLoginActivity : Activity() {
     root.addView(header)
     root.addView(progressBar)
     root.addView(webView)
-    setContentView(root)
+    dialog.setContentView(root)
 
-    webView.loadUrl(spec.loginUrl)
-  }
-
-  private fun finishAndSave() {
-    CookieSyncManager.syncFromWebView(applicationContext)
-    setResult(RESULT_OK)
-    finish()
-  }
-
-  @Deprecated("Deprecated in Java")
-  override fun onBackPressed() {
-    if (this::webView.isInitialized && webView.canGoBack()) {
-      webView.goBack()
-    } else {
-      finishAndSave()
+    dialog.setOnKeyListener { _, keyCode, event ->
+      if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP && webView.canGoBack()) {
+        webView.goBack()
+        true
+      } else {
+        false
+      }
     }
-  }
 
-  override fun onDestroy() {
-    if (this::webView.isInitialized) {
+    var completed = false
+    dialog.setOnDismissListener {
+      if (completed) return@setOnDismissListener
+      completed = true
       try {
-        CookieSyncManager.syncFromWebView(applicationContext)
+        CookieSyncManager.syncFromWebView(appCtx)
         webView.destroy()
       } catch (_: Throwable) {
       }
+      onComplete(CookieSyncManager.getConnectedPlatformsMap(appCtx))
     }
-    super.onDestroy()
-  }
 
-  private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-
-  companion object {
-    const val EXTRA_PLATFORM = "platform"
+    dialog.show()
+    webView.loadUrl(spec.loginUrl)
   }
 }

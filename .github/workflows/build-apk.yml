@@ -63,13 +63,6 @@ jobs:
       - name: Generate native Android project
         run: pnpm exec expo prebuild --platform android --no-install
 
-      - name: Bundle latest yt-dlp binary into Android resources
-        run: |
-          mkdir -p android/app/src/main/res/raw
-          curl -fsSL -o android/app/src/main/res/raw/ytdlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp
-          test -s android/app/src/main/res/raw/ytdlp
-          ls -lh android/app/src/main/res/raw/ytdlp
-
       - name: Build standalone release APK with Gradle
         run: |
           chmod +x android/gradlew
@@ -89,7 +82,9 @@ jobs:
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK"
 
       - name: Rename APK release asset
-        run: cp android/app/build/outputs/apk/release/app-release.apk "Awwad Download.apk"
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk "Awwad Download.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "AwwadDownload-v${{ github.run_number }}.apk"
 
       - name: Publish APK and OTA assets as a GitHub Release
         uses: softprops/action-gh-release@v2
@@ -99,6 +94,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           files: |
             Awwad Download.apk
+            AwwadDownload-v${{ github.run_number }}.apk
             release-ota/*
           body: |
             Standalone APK and Android Expo Updates assets built from commit ${{ github.sha }}.
