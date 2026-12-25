@@ -1,0 +1,240 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { getApiBaseUrl } from "@/constants/oauth";
+import {
+  DEFAULT_APP_CONTROL_CONFIG,
+  normalizeAppControlConfig,
+  type AppControlConfig,
+} from "@/shared/app-control";
+
+const CONTROL_STORAGE_KEY = "awadload.control-config.v1";
+const ADMIN_PIN_STORAGE_KEY = "awadload.admin-pin.v1";
+const ADMIN_TOKEN_STORAGE_KEY = "awadload.admin-token.v1";
+export const DEFAULT_ADMIN_PIN = "203040";
+
+type Listener = (config: AppControlConfig) => void;
+const listeners = new Set<Listener>();
+let currentConfig: AppControlConfig = DEFAULT_APP_CONTROL_CONFIG;
+
+function notify(next: AppControlConfig) {
+  currentConfig = next;
+  listeners.forEach((fn) => {
+    try {
+      fn(next);
+    } catch {
+      // Ignore subscriber errors
+    }
+  });
+}
+
+export function subscribeAppControlConfig(listener: Listener): () => void {
+  listeners.add(listener);
+  listener(currentConfig);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function getCachedAppControlConfig(): AppControlConfig {
+  return currentConfig;
+}
+
+export async function loadAppControlConfig(): Promise<AppControlConfig> {
+  try {
+    const raw = await AsyncStorage.getItem(CONTROL_STORAGE_KEY);
+    if (raw) {
+      const parsed = normalizeAppControlConfig(JSON.parse(raw));
+      notify(parsed);
+    }
+  } catch {
+    // Keep default config
+  }
+  return currentConfig;
+}
+
+export async function fetchRemoteAppControlConfig(): Promise<AppControlConfig> {
+  const baseUrl = getApiBaseUrl();
+  if (!baseUrl) return currentConfig;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const res = await fetch(`${baseUrl}/api/app-config`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return currentConfig;
+    const json = (await res.json()) as unknown;
+    const remote = normalizeAppControlConfig(json);
+
+    const localTime = Date.parse(currentConfig.updatedAt) || 0;
+    const remoteTime = Date.parse(remote.updatedAt) || 0;
+    if (remoteTime >= localTime) {
+      await AsyncStorage.setItem(CONTROL_STORAGE_KEY, JSON.stringify(remote)).catch(() => undefined);
+      notify(remote);
+    }
+  } catch {
+    // Offline or backend not yet updated; keep local config cleanly
+  }
+  return currentConfig;
+}
+
+export async function getStoredAdminPin(): Promise<string> {
+  try {
+    const pin = await AsyncStorage.getItem(ADMIN_PIN_STORAGE_KEY);
+    return pin && pin.trim().length >= 4 ? pin.trim() : DEFAULT_ADMIN_PIN;
+  } catch {
+    return DEFAULT_ADMIN_PIN;
+  }
+}
+
+export async function verifyAdminPin(pinInput: string): Promise<{ ok: boolean; token?: string }> {
+  const trimmed = pinInput.trim();
+  if (!trimmed) return { ok: false };
+
+  const baseUrl = getApiBaseUrl();
+  if (baseUrl) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      const res = await fetch(`${baseUrl}/api/admin/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: trimmed }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const data = (await res.json()) as { token?: string; config?: unknown };
+        if (data.token) {
+          await AsyncStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, data.token).catch(() => undefined);
+          await AsyncStorage.setItem(ADMIN_PIN_STORAGE_KEY, trimmed).catch(() => undefined);
+        }
+        if (data.config) {
+          const remote = normalizeAppControlConfig(data.config);
+          await AsyncStorage.setItem(CONTROL_STORAGE_KEY, JSON.stringify(remote)).catch(() => undefined);
+          notify(remote);
+        }
+        return { ok: true, token: data.token };
+      }
+      if (res.status === 401 || res.status === 403) {
+        return { ok: false };
+      }
+    } catch {
+      // Fallback to local PIN verification if server unreachable/unupdated
+    }
+  }
+
+  const localPin = await getStoredAdminPin();
+  return { ok: trimmed === localPin };
+}
+
+export async function saveAdminControlConfig(
+  nextConfig: AppControlConfig,
+  adminPin?: string,
+): Promise<{ config: AppControlConfig; syncedRemote: boolean }> {
+  const normalized = normalizeAppControlConfig({
+    ...nextConfig,
+    updatedAt: new Date().toISOString(),
+  });
+  await AsyncStorage.setItem(CONTROL_STORAGE_KEY, JSON.stringify(normalized));
+  notify(normalized);
+
+  const baseUrl = getApiBaseUrl();
+  if (!baseUrl) {
+    return { config: normalized, syncedRemote: false };
+  }
+
+  try {
+    const token = await AsyncStorage.getItem(ADMIN_TOKEN_STORAGE_KEY).catch(() => null);
+    const pin = adminPin || (await getStoredAdminPin());
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch(`${baseUrl}/api/admin/state`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        "x-admin-pin": pin,
+      },
+      body: JSON.stringify(normalized),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (res.ok) {
+      const saved = normalizeAppControlConfig(await res.json());
+      await AsyncStorage.setItem(CONTROL_STORAGE_KEY, JSON.stringify(saved)).catch(() => undefined);
+      notify(saved);
+      return { config: saved, syncedRemote: true };
+    }
+  } catch {
+    // Keep local save
+  }
+  return { config: normalized, syncedRemote: false };
+}
+
+export async function changeAdminPin(currentPin: string, newPin: string): Promise<{ ok: boolean; syncedRemote: boolean; error?: string }> {
+  const cleanNew = newPin.trim();
+  if (cleanNew.length < 4 || cleanNew.length > 24) {
+    return { ok: false, syncedRemote: false, error: "يجب أن يكون رمز الدخول من 4 إلى 24 حرفًا أو رقمًا." };
+  }
+
+  const verified = await verifyAdminPin(currentPin);
+  if (!verified.ok) {
+    return { ok: false, syncedRemote: false, error: "رمز الدخول الحالي غير صحيح." };
+  }
+
+  await AsyncStorage.setItem(ADMIN_PIN_STORAGE_KEY, cleanNew);
+  const baseUrl = getApiBaseUrl();
+  if (!baseUrl) return { ok: true, syncedRemote: false };
+
+  try {
+    const token = await AsyncStorage.getItem(ADMIN_TOKEN_STORAGE_KEY).catch(() => null);
+    const res = await fetch(`${baseUrl}/api/admin/pin`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ currentPin: currentPin.trim(), newPin: cleanNew }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { token?: string };
+      if (data.token) {
+        await AsyncStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, data.token).catch(() => undefined);
+      }
+      return { ok: true, syncedRemote: true };
+    }
+  } catch {
+    // Local change still saved
+  }
+  return { ok: true, syncedRemote: false };
+}
+
+export async function trackAdClick(adId: string): Promise<void> {
+  const updatedAds = currentConfig.ads.map((ad) =>
+    ad.id === adId ? { ...ad, clicks: ad.clicks + 1 } : ad,
+  );
+  const next = { ...currentConfig, ads: updatedAds };
+  notify(next);
+  await AsyncStorage.setItem(CONTROL_STORAGE_KEY, JSON.stringify(next)).catch(() => undefined);
+
+  const baseUrl = getApiBaseUrl();
+  if (!baseUrl) return;
+  try {
+    await fetch(`${baseUrl}/api/ad-click/${encodeURIComponent(adId)}`, { method: "POST" });
+  } catch {
+    // Ignore analytics errors
+  }
+}
+
+export async function resetAdminControlConfig(adminPin?: string): Promise<{ config: AppControlConfig; syncedRemote: boolean }> {
+  return saveAdminControlConfig(
+    {
+      ...DEFAULT_APP_CONTROL_CONFIG,
+      updatedAt: new Date().toISOString(),
+    },
+    adminPin,
+  );
+}

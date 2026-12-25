@@ -10,6 +10,7 @@ import { createCorsMiddleware } from "./cors";
 import { clearLegacySessionCookie } from "./cookies";
 import { registerDownloadRoutes } from "../downloads";
 import { registerUpdateRoutes } from "../updates";
+import { registerAdminControlRoutes } from "../admin-control";
 
 async function startServer() {
   const app = express();
@@ -25,6 +26,7 @@ async function startServer() {
   registerOAuthRoutes(app);
   registerDownloadRoutes(app);
   registerUpdateRoutes(app);
+  registerAdminControlRoutes(app);
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true, timestamp: Date.now() });

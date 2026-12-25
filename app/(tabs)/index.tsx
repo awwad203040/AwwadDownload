@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as DocumentPicker from "expo-document-picker";
@@ -10,8 +10,17 @@ import * as MediaLibrary from "expo-media-library/legacy";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useShareIntentContext } from "expo-share-intent";
 import * as Updates from "expo-updates";
-import { currentBundleLabel } from "@/lib/app-update";
+import { AdBanner } from "@/components/ad-banner";
 import { ScreenContainer } from "@/components/screen-container";
+import {
+  fetchRemoteAppControlConfig,
+  getCachedAppControlConfig,
+  loadAppControlConfig,
+  subscribeAppControlConfig,
+  trackAdClick,
+  verifyAdminPin,
+} from "@/lib/app-control";
+import { currentBundleLabel } from "@/lib/app-update";
 import { addDownload, loadDownloadHistory, updateDownload, type DownloadRecord } from "@/lib/download-history";
 import { classifyDirectFileUrl, downloadDirectFile, type DirectDownloadHandle, type DirectFileInfo } from "@/lib/direct-file";
 import { saveVideoToGalleryIfRequested } from "@/lib/local-gallery";
@@ -37,18 +46,17 @@ import {
   type QualityId,
 } from "@/lib/video-downloader";
 import type { ConnectedPlatformsMap, SocialAuthPlatform } from "@/modules/ytdlp-downloader";
+import type { AppControlConfig, SupportedPlatformKey } from "@/shared/app-control";
 
 const C = {
   ink: "#152F35",
   muted: "#6F8180",
   paper: "#F6F7F4",
   white: "#FFFFFF",
-  line: "#E5EBE7",
+  line: "#E4EBE6",
   green: "#15866D",
   greenDark: "#0F6656",
   mint: "#DFF4EA",
-  orange: "#F2A35E",
-  peach: "#FFF0E2",
   danger: "#A63F37",
   dangerBg: "#FCEBE8",
   deep: "#123D3A",
@@ -57,30 +65,30 @@ const C = {
 const AUTO_GALLERY_KEY = "awadload.auto-gallery.v1";
 const AUTO_SHARE_DL_KEY = "awadload.auto-share-dl.v1";
 
-const FEATURED_PLATFORMS: { name: string; icon: string; color: string }[] = [
-  { name: "YouTube", icon: "play-circle", color: "#D92D20" },
-  { name: "TikTok", icon: "music-note", color: "#152F35" },
-  { name: "Instagram", icon: "camera-outline", color: "#C13584" },
-  { name: "Facebook", icon: "facebook", color: "#1877F2" },
-  { name: "X", icon: "alpha-x-circle", color: "#152F35" },
+const FEATURED_PLATFORMS: { key: SupportedPlatformKey; name: string; icon: string }[] = [
+  { key: "YouTube", name: "YouTube", icon: "play-circle" },
+  { key: "TikTok", name: "TikTok", icon: "music-note" },
+  { key: "Instagram", name: "Instagram", icon: "camera-outline" },
+  { key: "Facebook", name: "Facebook", icon: "facebook" },
+  { key: "X", name: "X", icon: "alpha-x-circle" },
 ];
 
-const AUTH_PLATFORMS: { key: SocialAuthPlatform; label: string; icon: string }[] = [
-  { key: "instagram", label: "Instagram", icon: "camera-outline" },
-  { key: "youtube", label: "YouTube", icon: "play-circle" },
-  { key: "tiktok", label: "TikTok", icon: "music-note" },
-  { key: "facebook", label: "Facebook", icon: "facebook" },
-  { key: "x", label: "X", icon: "alpha-x-circle" },
+const AUTH_PLATFORMS: { key: SocialAuthPlatform; platformKey: SupportedPlatformKey; label: string; icon: string }[] = [
+  { key: "instagram", platformKey: "Instagram", label: "Instagram", icon: "camera-outline" },
+  { key: "youtube", platformKey: "YouTube", label: "YouTube", icon: "play-circle" },
+  { key: "tiktok", platformKey: "TikTok", label: "TikTok", icon: "music-note" },
+  { key: "facebook", platformKey: "Facebook", label: "Facebook", icon: "facebook" },
+  { key: "x", platformKey: "X", label: "X", icon: "alpha-x-circle" },
 ];
 
 function PlatformPill({ platform }: { platform: VideoPlatform | null }) {
   if (!platform) return null;
   return (
     <View style={s.platformPill}>
-      <MaterialCommunityIcons name={getPlatformGlyph(platform) as never} size={15} color={C.greenDark} />
+      <MaterialCommunityIcons name={getPlatformGlyph(platform) as never} size={13} color={C.greenDark} />
       <Text style={s.platformText}>{platform}</Text>
       <View style={s.platformDot} />
-      <Text style={s.platformText}>جاهز للتحميل</Text>
+      <Text style={s.platformText}>جاهز</Text>
     </View>
   );
 }
@@ -107,6 +115,12 @@ export default function HomeScreen() {
   const [autoDownloadOnShare, setAutoDownloadOnShare] = useState(false);
   const [connectedPlatforms, setConnectedPlatforms] = useState<ConnectedPlatformsMap>({});
   const [mediaPermGranted, setMediaPermGranted] = useState<boolean | null>(null);
+  const [controlConfig, setControlConfig] = useState<AppControlConfig>(getCachedAppControlConfig);
+
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [pinInput, setPinInput] = useState("");
+  const [pinError, setPinError] = useState("");
+  const [verifyingPin, setVerifyingPin] = useState(false);
 
   const lastHandledExternalUrl = useRef("");
   const operationLock = useRef(false);
@@ -117,6 +131,8 @@ export default function HomeScreen() {
   const nativeAvailable = isOnDeviceDownloaderAvailable();
 
   useEffect(() => {
+    const unsub = subscribeAppControlConfig((cfg) => setControlConfig(cfg));
+    void loadAppControlConfig().then(() => fetchRemoteAppControlConfig());
     void loadDownloadHistory();
     void getDownloaderEngineVersion().then((v) => { if (v) setEngineVersion(v); });
     void getConnectedSocialPlatforms().then((map) => setConnectedPlatforms(map));
@@ -126,6 +142,7 @@ export default function HomeScreen() {
       if (map[AUTO_GALLERY_KEY] === "no") setSaveToGallery(false);
       if (map[AUTO_SHARE_DL_KEY] === "yes") setAutoDownloadOnShare(true);
     }).catch(() => undefined);
+    return unsub;
   }, []);
 
   const toggleGalleryPref = (value: boolean) => {
@@ -239,6 +256,15 @@ export default function HomeScreen() {
       return;
     }
 
+    if (
+      (platform === "YouTube" || platform === "TikTok" || platform === "Instagram" || platform === "Facebook" || platform === "X") &&
+      controlConfig.enabledPlatforms[platform] === false
+    ) {
+      setErrorText(`تم إيقاف التحميل من ${platform} مؤقتًا بواسطة إدارة التطبيق.`);
+      setStatusText("");
+      return;
+    }
+
     setUrl(extracted);
     setErrorText("");
     setInspected(null);
@@ -266,7 +292,7 @@ export default function HomeScreen() {
       const video = await inspectSocialVideo(extracted);
       setInspected(video);
       setSelectedQuality("best");
-      setStatusText("تم تجهيز الفيديو! اختر الجودة ثم اضغط «تحميل الفيديو الآن».");
+      setStatusText("تم تجهيز الفيديو! اختر الجودة ثم اضغط «تحميل».");
       operationLock.current = false;
       setBusy(false);
       setInspecting(false);
@@ -281,9 +307,8 @@ export default function HomeScreen() {
       setErrorText(error instanceof Error ? error.message : "تعذّر فحص الرابط. تأكد أن الفيديو عام ثم حاول مجددًا.");
       setStatusText("");
     }
-  }, [autoDownloadOnShare, nativeAvailable, startSocialDownload]);
+  }, [autoDownloadOnShare, controlConfig.enabledPlatforms, nativeAvailable, startSocialDownload]);
 
-  // Handle incoming Share Sheet links (ACTION_SEND from YouTube, TikTok, FB, IG, X, etc.)
   useEffect(() => {
     if (!hasShareIntent) return;
     const sharedUrl = shareIntent.webUrl || extractUrlFromText(shareIntent.text);
@@ -299,7 +324,6 @@ export default function HomeScreen() {
     void inspectUrl(sharedUrl, true);
   }, [hasShareIntent, shareIntent.webUrl, shareIntent.text, resetShareIntent, inspectUrl]);
 
-  // Handle incoming "Open with" / ACTION_VIEW links
   useEffect(() => {
     const candidate = typeof params.incomingUrl === "string"
       ? params.incomingUrl
@@ -507,486 +531,590 @@ export default function HomeScreen() {
     setProgress(0);
   };
 
+  const openAdminPrompt = () => {
+    setPinInput("");
+    setPinError("");
+    setAdminModalOpen(true);
+  };
+
+  const submitAdminPin = async () => {
+    if (verifyingPin) return;
+    setVerifyingPin(true);
+    setPinError("");
+    try {
+      const res = await verifyAdminPin(pinInput);
+      if (!res.ok) {
+        setPinError("رمز الدخول غير صحيح.");
+        return;
+      }
+      setAdminModalOpen(false);
+      setPinInput("");
+      router.push("/admin" as never);
+    } finally {
+      setVerifyingPin(false);
+    }
+  };
+
+  const visiblePlatforms = FEATURED_PLATFORMS.filter((p) => controlConfig.enabledPlatforms[p.key] !== false);
+  const visibleAuthPlatforms = AUTH_PLATFORMS.filter((p) => controlConfig.enabledPlatforms[p.platformKey] !== false);
+  const activeCustomItems = controlConfig.customItems.filter((item) => item.isActive);
+
   return (
     <ScreenContainer edges={["top", "left", "right"]} style={{ backgroundColor: C.paper }}>
       <ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-        {/* Top brand bar */}
+        {/* Compact Brand Header */}
         <View style={s.topline}>
-          <View style={s.brandBlock}>
+          <Pressable onLongPress={openAdminPrompt} style={s.brandBlock}>
             <View style={s.logo}>
-              <MaterialCommunityIcons name="arrow-down-bold" size={23} color={C.white} />
+              <MaterialCommunityIcons name="arrow-down-bold" size={20} color={C.white} />
             </View>
             <View>
-              <Text style={s.brandName}>عواد تحميل</Text>
-              <Text style={s.brandCaption}>تحميل مباشر من جميع المنصات</Text>
+              <Text style={s.brandName}>{controlConfig.brandName}</Text>
+              <Text style={s.brandCaption} numberOfLines={1}>{controlConfig.brandCaption}</Text>
             </View>
-          </View>
-          <View style={s.secureBadge}>
-            <MaterialCommunityIcons name="cellphone-arrow-down" size={15} color={C.green} />
-            <Text style={s.secureText}>على الهاتف</Text>
-          </View>
-        </View>
-
-        {/* Hero banner */}
-        <View style={s.hero}>
-          <View style={s.heroDecoOne} />
-          <View style={s.heroDecoTwo} />
-          <View style={s.heroTag}>
-            <View style={s.liveDot} />
-            <Text style={s.heroTagText}>يظهر في قائمة «مشاركة» لأي منصة</Text>
-          </View>
-          <Text style={s.heroTitle}>حمّل فيديوهاتك{"\n"}من كل المنصات.</Text>
-          <Text style={s.heroSubtitle}>
-            شارك الفيديو من أي تطبيق إلى «عواد تحميل» أو الصق الرابط هنا لتحميله فورًا بالجودة التي تناسبك أو كصوت MP3.
-          </Text>
-          <View style={s.platformsRow}>
-            {FEATURED_PLATFORMS.map((p) => (
-              <View key={p.name} style={s.platformChip}>
-                <MaterialCommunityIcons name={p.icon as never} size={13} color={C.white} />
-                <Text style={s.platformChipText}>{p.name}</Text>
-              </View>
-            ))}
+          </Pressable>
+          <View style={s.headerRight}>
+            <View style={s.secureBadge}>
+              <MaterialCommunityIcons name="cellphone-arrow-down" size={13} color={C.greenDark} />
+              <Text style={s.secureText}>على الهاتف</Text>
+            </View>
+            <Pressable onPress={openAdminPrompt} hitSlop={8} style={({ pressed }) => [s.adminBtn, pressed && s.pressed]}>
+              <MaterialCommunityIcons name="shield-crown-outline" size={16} color={C.greenDark} />
+            </Pressable>
           </View>
         </View>
 
-        {/* URL input card */}
-        <View style={s.sectionHeading}>
-          <Text style={s.sectionTitle}>رابط الفيديو</Text>
-          <Text style={s.sectionHint}>الصق الرابط أو شاركه مباشرة</Text>
-        </View>
-
-        <View style={[s.inputCard, !!errorText && s.inputCardError]}>
-          <View style={s.inputLabelRow}>
-            <MaterialCommunityIcons name="link-variant" size={17} color={C.green} />
-            <Text style={s.inputLabel}>رابط منشور YouTube أو TikTok أو Instagram أو Facebook أو X</Text>
+        {/* Top Announcement Strip (Controlled from Admin Panel) */}
+        {controlConfig.noticeEnabled && !!controlConfig.noticeText && (
+          <View style={s.noticeBanner}>
+            <MaterialCommunityIcons name="bell-ring-outline" size={15} color="#92400E" />
+            <Text style={s.noticeBannerText}>{controlConfig.noticeText}</Text>
           </View>
-          <TextInput
-            value={url}
-            onChangeText={(value) => {
-              setUrl(value);
-              setErrorText("");
-              setInspected(null);
-              setDirectFile(null);
-              setStatusText("");
-            }}
-            placeholder="https://..."
-            placeholderTextColor="#91A09D"
-            style={s.textInput}
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-            textAlign="right"
-            returnKeyType="go"
-            onSubmitEditing={() => void inspectUrl(url, false)}
+        )}
+
+        {/* Top Advertising Banner (Controlled from Admin Panel) */}
+        {controlConfig.showAdsBanner && (
+          <AdBanner
+            ads={controlConfig.ads}
+            placement="top"
+            onPressAd={(ad) => void trackAdClick(ad.id)}
           />
-          <View style={s.inputBottom}>
-            <PlatformPill platform={detectedPlatform} />
-            <View style={s.inputActions}>
-              <Pressable disabled={busy} onPress={() => void handlePaste()} hitSlop={8} style={s.pasteChip}>
-                <MaterialCommunityIcons name="content-paste" size={13} color={C.greenDark} />
-                <Text style={s.pasteText}>لصق وفحص</Text>
-              </Pressable>
-              {!!url && (
-                <Pressable disabled={busy} onPress={handleReset} hitSlop={8} style={s.clearButton}>
-                  <Text style={s.clearText}>مسح</Text>
-                </Pressable>
-              )}
-            </View>
-          </View>
-        </View>
+        )}
 
-        {/* Inspected video card with thumbnail & quality picker */}
-        {!!inspected && (
-          <View style={s.previewCard}>
-            <View style={s.previewHeader}>
-              {!!inspected.thumbnail && (
-                <Image source={{ uri: inspected.thumbnail }} style={s.thumbnail} contentFit="cover" />
-              )}
-              <View style={s.previewInfo}>
-                <View style={s.previewBadges}>
-                  <View style={s.miniBadge}>
-                    <MaterialCommunityIcons name={getPlatformGlyph(inspected.platform) as never} size={13} color={C.greenDark} />
-                    <Text style={s.miniBadgeText}>{inspected.platform}</Text>
+        {controlConfig.maintenanceMode ? (
+          <View style={s.maintenanceCard}>
+            <MaterialCommunityIcons name="wrench-clock-outline" size={34} color="#B45309" />
+            <Text style={s.maintenanceTitle}>البرنامج في وضع الصيانة مؤقتًا</Text>
+            <Text style={s.maintenanceText}>{controlConfig.maintenanceMessage}</Text>
+          </View>
+        ) : (
+          <>
+            {/* Compact Hero Strip + Active Platforms */}
+            <View style={s.heroCompact}>
+              <View style={s.heroTopRow}>
+                <View style={s.livePill}>
+                  <View style={s.liveDot} />
+                  <Text style={s.livePillText}>{controlConfig.heroBadge}</Text>
+                </View>
+              </View>
+              <Text style={s.heroTitle} numberOfLines={2}>{controlConfig.heroTitle}</Text>
+              <View style={s.platformsRow}>
+                {visiblePlatforms.map((p) => (
+                  <View key={p.key} style={s.platformChip}>
+                    <MaterialCommunityIcons name={p.icon as never} size={12} color={C.white} />
+                    <Text style={s.platformChipText}>{p.name}</Text>
                   </View>
-                  {!!formatDuration(inspected.duration) && (
-                    <View style={s.miniBadge}>
-                      <Text style={s.miniBadgeText}>{formatDuration(inspected.duration)}</Text>
-                    </View>
+                ))}
+              </View>
+            </View>
+
+            {/* Compact URL Input + Primary Action */}
+            <View style={[s.inputCard, !!errorText && s.inputCardError]}>
+              <TextInput
+                value={url}
+                onChangeText={(value) => {
+                  setUrl(value);
+                  setErrorText("");
+                  setInspected(null);
+                  setDirectFile(null);
+                  setStatusText("");
+                }}
+                placeholder="الصق رابط الفيديو هنا (YouTube, TikTok, Instagram, FB, X)…"
+                placeholderTextColor="#8B9B97"
+                style={s.textInput}
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="url"
+                textAlign="right"
+                returnKeyType="go"
+                onSubmitEditing={() => void inspectUrl(url, false)}
+              />
+              <View style={s.inputBottom}>
+                <PlatformPill platform={detectedPlatform} />
+                <View style={s.inputActions}>
+                  <Pressable disabled={busy} onPress={() => void handlePaste()} hitSlop={8} style={s.pasteChip}>
+                    <MaterialCommunityIcons name="content-paste" size={13} color={C.greenDark} />
+                    <Text style={s.pasteText}>لصق وفحص</Text>
+                  </Pressable>
+                  {!!url && (
+                    <Pressable disabled={busy} onPress={handleReset} hitSlop={8} style={s.clearButton}>
+                      <Text style={s.clearText}>مسح</Text>
+                    </Pressable>
                   )}
                 </View>
-                <Text style={s.previewTitle} numberOfLines={2}>{inspected.title}</Text>
-                {!!inspected.uploader && (
-                  <Text style={s.previewUploader} numberOfLines={1}>{inspected.uploader}</Text>
+              </View>
+            </View>
+
+            {/* Inspected Video Preview & Quality Picker */}
+            {!!inspected && (
+              <View style={s.previewCard}>
+                <View style={s.previewHeader}>
+                  {!!inspected.thumbnail && (
+                    <Image source={{ uri: inspected.thumbnail }} style={s.thumbnail} contentFit="cover" />
+                  )}
+                  <View style={s.previewInfo}>
+                    <View style={s.previewBadges}>
+                      <View style={s.miniBadge}>
+                        <MaterialCommunityIcons name={getPlatformGlyph(inspected.platform) as never} size={12} color={C.greenDark} />
+                        <Text style={s.miniBadgeText}>{inspected.platform}</Text>
+                      </View>
+                      {!!formatDuration(inspected.duration) && (
+                        <View style={s.miniBadge}>
+                          <Text style={s.miniBadgeText}>{formatDuration(inspected.duration)}</Text>
+                        </View>
+                      )}
+                    </View>
+                    <Text style={s.previewTitle} numberOfLines={2}>{inspected.title}</Text>
+                  </View>
+                </View>
+
+                <View style={s.qualityGrid}>
+                  {inspected.qualities.map((q) => {
+                    const active = selectedQuality === q.id;
+                    return (
+                      <Pressable
+                        key={q.id}
+                        disabled={busy}
+                        onPress={() => setSelectedQuality(q.id)}
+                        style={[s.qualityChip, active && s.qualityChipActive]}
+                      >
+                        {q.isAudio && (
+                          <MaterialCommunityIcons
+                            name="music-note"
+                            size={12}
+                            color={active ? C.white : C.greenDark}
+                          />
+                        )}
+                        <Text style={[s.qualityChipText, active && s.qualityChipTextActive]}>
+                          {q.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
+
+            {/* Direct File Banner */}
+            {!!directFile && (
+              <View style={s.infoCard}>
+                <MaterialCommunityIcons name="file-video-outline" size={18} color={C.green} />
+                <Text style={s.infoTitle} numberOfLines={1}>
+                  ملف مباشر ({directFile.extension.toUpperCase()}): {directFile.title}
+                </Text>
+              </View>
+            )}
+
+            {/* Error & Status */}
+            {!!errorText && (
+              <View style={s.errorBox}>
+                <View style={s.errorRow}>
+                  <MaterialCommunityIcons name="alert-circle-outline" size={18} color={C.danger} />
+                  <Text style={s.errorText}>{errorText}</Text>
+                </View>
+                {Platform.OS === "android" && platformToAuthKey(inspected?.platform ?? detectedPlatform) && (
+                  <Pressable
+                    disabled={busy}
+                    onPress={() => {
+                      const p = inspected?.platform ?? detectedPlatform;
+                      const authKey = platformToAuthKey(p);
+                      if (authKey && p) void handleConnectPlatform(authKey, p);
+                    }}
+                    style={({ pressed }) => [s.errorAuthBtn, pressed && s.pressed]}
+                  >
+                    <MaterialCommunityIcons name="shield-key-outline" size={15} color={C.white} />
+                    <Text style={s.errorAuthBtnText}>
+                      منح سماح لـ {inspected?.platform ?? detectedPlatform}
+                    </Text>
+                  </Pressable>
                 )}
               </View>
-            </View>
+            )}
 
-            <Text style={s.qualityHeading}>اختر الجودة أو الصيغة:</Text>
-            <View style={s.qualityGrid}>
-              {inspected.qualities.map((q) => {
-                const active = selectedQuality === q.id;
-                return (
-                  <Pressable
-                    key={q.id}
-                    disabled={busy}
-                    onPress={() => setSelectedQuality(q.id)}
-                    style={[s.qualityChip, active && s.qualityChipActive]}
-                  >
-                    {q.isAudio && (
-                      <MaterialCommunityIcons
-                        name="music-note"
-                        size={13}
-                        color={active ? C.white : C.greenDark}
-                      />
-                    )}
-                    <Text style={[s.qualityChipText, active && s.qualityChipTextActive]}>
-                      {q.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-        )}
+            {!!statusText && (
+              <View style={s.statusBox}>
+                <View style={s.statusLine}>
+                  <Text style={s.statusText}>{statusText}</Text>
+                  {(busy || updatingEngine) && <ActivityIndicator size="small" color={C.green} />}
+                </View>
+                {downloading && (
+                  <View style={s.progressTrack}>
+                    <View style={[s.progressFill, { width: `${Math.min(100, Math.max(3, progress))}%` }]} />
+                  </View>
+                )}
+              </View>
+            )}
 
-        {/* Direct file card */}
-        {!!directFile && (
-          <View style={s.infoCard}>
-            <View style={s.infoHeading}>
-              <MaterialCommunityIcons name="file-video-outline" size={20} color={C.green} />
-              <Text style={s.infoTitle}>ملف فيديو مباشر ({directFile.extension.toUpperCase()})</Text>
-            </View>
-            <Text style={s.videoTitle}>{directFile.title} — {directFile.host}</Text>
-          </View>
-        )}
-
-        {/* Errors & Status */}
-        {!!errorText && (
-          <View style={s.errorBox}>
-            <View style={s.errorRow}>
-              <MaterialCommunityIcons name="alert-circle-outline" size={20} color={C.danger} />
-              <Text style={s.errorText}>{errorText}</Text>
-            </View>
-            {Platform.OS === "android" && platformToAuthKey(inspected?.platform ?? detectedPlatform) && (
+            {/* Primary CTA Button */}
+            {inspected ? (
               <Pressable
                 disabled={busy}
-                onPress={() => {
-                  const p = inspected?.platform ?? detectedPlatform;
-                  const authKey = platformToAuthKey(p);
-                  if (authKey && p) void handleConnectPlatform(authKey, p);
-                }}
-                style={({ pressed }) => [s.errorAuthBtn, pressed && s.pressed]}
+                onPress={() => void startSocialDownload(inspected, selectedQuality, url.trim())}
+                style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}
               >
-                <MaterialCommunityIcons name="shield-key-outline" size={16} color={C.white} />
-                <Text style={s.errorAuthBtnText}>
-                  منح سماح لـ {inspected?.platform ?? detectedPlatform} (تسجيل الدخول)
+                <MaterialCommunityIcons name="download-circle-outline" size={21} color={C.white} />
+                <Text style={s.primaryButtonText}>
+                  {downloading ? `جارٍ التحميل (${progress}%)…` : `تحميل (${qualityDisplayLabel(selectedQuality)})`}
                 </Text>
               </Pressable>
-            )}
-          </View>
-        )}
-
-        {!!statusText && (
-          <View style={s.statusBox}>
-            <View style={s.statusLine}>
-              <Text style={s.statusText}>{statusText}</Text>
-              {(busy || updatingEngine) && <ActivityIndicator size="small" color={C.green} />}
-            </View>
-            {downloading && (
-              <View style={s.progressTrack}>
-                <View style={[s.progressFill, { width: `${Math.min(100, Math.max(3, progress))}%` }]} />
-              </View>
-            )}
-          </View>
-        )}
-
-        {/* Primary CTA */}
-        {inspected ? (
-          <Pressable
-            disabled={busy}
-            onPress={() => void startSocialDownload(inspected, selectedQuality, url.trim())}
-            style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}
-          >
-            <MaterialCommunityIcons name="download-circle-outline" size={22} color={C.white} />
-            <Text style={s.primaryButtonText}>
-              {downloading ? `جارٍ التحميل (${progress}%)…` : `تحميل (${qualityDisplayLabel(selectedQuality)})`}
-            </Text>
-            {!busy && <MaterialCommunityIcons name="arrow-left" size={19} color={C.white} />}
-          </Pressable>
-        ) : directFile ? (
-          <Pressable
-            disabled={busy}
-            onPress={() => void handleDownloadDirectFile()}
-            style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}
-          >
-            <MaterialCommunityIcons name="download-circle-outline" size={22} color={C.white} />
-            <Text style={s.primaryButtonText}>
-              {downloading ? `جارٍ التنزيل (${progress}%)…` : "تنزيل الملف المباشر"}
-            </Text>
-            {!busy && <MaterialCommunityIcons name="arrow-left" size={19} color={C.white} />}
-          </Pressable>
-        ) : (
-          <Pressable
-            disabled={busy}
-            onPress={() => void inspectUrl(url, false)}
-            style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}
-          >
-            <MaterialCommunityIcons name={inspecting ? "loading" : "magnify"} size={22} color={C.white} />
-            <Text style={s.primaryButtonText}>{inspecting ? "جارٍ فحص الفيديو…" : "فحص وتجهيز التحميل"}</Text>
-            {!busy && <MaterialCommunityIcons name="arrow-left" size={19} color={C.white} />}
-          </Pressable>
-        )}
-
-        {downloading && (
-          <Pressable onPress={handleCancel} style={({ pressed }) => [s.cancelButton, pressed && s.pressed]}>
-            <MaterialCommunityIcons name="close-circle-outline" size={20} color={C.danger} />
-            <Text style={s.cancelButtonText}>إلغاء التحميل</Text>
-          </Pressable>
-        )}
-
-        {!downloading && progress === 100 && (
-          <Pressable onPress={() => router.push("/(tabs)/history")} style={({ pressed }) => [s.secondaryButton, pressed && s.pressed]}>
-            <MaterialCommunityIcons name="play-circle-outline" size={21} color={C.greenDark} />
-            <Text style={s.secondaryButtonText}>فتح السجل وتشغيل الملف المحمّل</Text>
-          </Pressable>
-        )}
-
-        {/* Preferences card */}
-        <View style={s.prefsCard}>
-          <View style={s.prefRow}>
-            <View style={s.prefCopy}>
-              <Text style={s.prefTitle}>حفظ الفيديو في معرض الهاتف</Text>
-              <Text style={s.prefDesc}>يظهر في المعرض بجانب حفظه داخل السجل</Text>
-            </View>
-            <Switch
-              value={saveToGallery}
-              onValueChange={toggleGalleryPref}
-              trackColor={{ false: "#D2DDD7", true: "#86D2BE" }}
-              thumbColor={saveToGallery ? C.green : "#F4F6F5"}
-            />
-          </View>
-          <View style={s.prefDivider} />
-          <View style={s.prefRow}>
-            <View style={s.prefCopy}>
-              <Text style={s.prefTitle}>تحميل تلقائي عند المشاركة</Text>
-              <Text style={s.prefDesc}>يبدأ التحميل بأفضل جودة فور مشاركة الرابط للتطبيق</Text>
-            </View>
-            <Switch
-              value={autoDownloadOnShare}
-              onValueChange={toggleAutoSharePref}
-              trackColor={{ false: "#D2DDD7", true: "#86D2BE" }}
-              thumbColor={autoDownloadOnShare ? C.green : "#F4F6F5"}
-            />
-          </View>
-        </View>
-
-        {/* Platform Access & Permissions Card */}
-        {Platform.OS === "android" && (
-          <View style={s.authCard}>
-            <View style={s.authHeader}>
-              <MaterialCommunityIcons name="shield-check-outline" size={18} color={C.greenDark} />
-              <View style={s.prefCopy}>
-                <Text style={s.prefTitle}>تصاريح السوشيال ميديا والهاتف</Text>
-                <Text style={s.prefDesc}>
-                  اربط حساباتك لمنح التطبيق الصلاحية الكاملة لتحميل الفيديوهات الخاصة والمقيّدة من كل المنصات (اضغط مطولًا لفصل الجلسة).
-                </Text>
-              </View>
-            </View>
-            <View style={s.authGrid}>
-              {AUTH_PLATFORMS.map((item) => {
-                const connected = Boolean(connectedPlatforms[item.key]);
-                return (
-                  <Pressable
-                    key={item.key}
-                    disabled={busy}
-                    onPress={() => void handleConnectPlatform(item.key, item.label)}
-                    onLongPress={() => {
-                      if (connected) void handleDisconnectPlatform(item.key, item.label);
-                    }}
-                    style={({ pressed }) => [
-                      s.authChip,
-                      connected && s.authChipConnected,
-                      pressed && s.pressed,
-                    ]}
-                  >
-                    <MaterialCommunityIcons
-                      name={connected ? "check-circle" : (item.icon as never)}
-                      size={15}
-                      color={connected ? C.white : C.greenDark}
-                    />
-                    <Text style={[s.authChipText, connected && s.authChipTextConnected]}>
-                      {item.label} {connected ? "· متصل" : ""}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+            ) : directFile ? (
               <Pressable
-                onPress={() => void handleRequestMediaPermission()}
-                style={({ pressed }) => [
-                  s.authChip,
-                  mediaPermGranted === true && s.authChipConnected,
-                  pressed && s.pressed,
-                ]}
+                disabled={busy}
+                onPress={() => void handleDownloadDirectFile()}
+                style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}
               >
-                <MaterialCommunityIcons
-                  name={mediaPermGranted === true ? "folder-check" : "folder-lock-open-outline"}
-                  size={15}
-                  color={mediaPermGranted === true ? C.white : C.greenDark}
-                />
-                <Text style={[s.authChipText, mediaPermGranted === true && s.authChipTextConnected]}>
-                  إذن المعرض {mediaPermGranted === true ? "· ممنوح" : ""}
+                <MaterialCommunityIcons name="download-circle-outline" size={21} color={C.white} />
+                <Text style={s.primaryButtonText}>
+                  {downloading ? `جارٍ التنزيل (${progress}%)…` : "تنزيل الملف المباشر"}
                 </Text>
               </Pressable>
+            ) : (
+              <Pressable
+                disabled={busy}
+                onPress={() => void inspectUrl(url, false)}
+                style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}
+              >
+                <MaterialCommunityIcons name={inspecting ? "loading" : "magnify"} size={20} color={C.white} />
+                <Text style={s.primaryButtonText}>{inspecting ? "جارٍ الفحص…" : "فحص وتجهيز التحميل"}</Text>
+              </Pressable>
+            )}
+
+            {downloading && (
+              <Pressable onPress={handleCancel} style={({ pressed }) => [s.cancelButton, pressed && s.pressed]}>
+                <MaterialCommunityIcons name="close-circle-outline" size={18} color={C.danger} />
+                <Text style={s.cancelButtonText}>إلغاء التحميل</Text>
+              </Pressable>
+            )}
+
+            {!downloading && progress === 100 && (
+              <Pressable onPress={() => router.push("/(tabs)/history")} style={({ pressed }) => [s.secondaryButton, pressed && s.pressed]}>
+                <MaterialCommunityIcons name="play-circle-outline" size={19} color={C.greenDark} />
+                <Text style={s.secondaryButtonText}>فتح السجل وتشغيل الملف</Text>
+              </Pressable>
+            )}
+
+            {/* Unified Compact Panel: Preserved Settings + Platform Access + Quick Tools */}
+            <View style={s.unifiedCard}>
+              {/* Existing Preserved Settings */}
+              <View style={s.prefRow}>
+                <View style={s.prefCopy}>
+                  <Text style={s.prefTitle}>حفظ الفيديو في معرض الهاتف</Text>
+                </View>
+                <Switch
+                  value={saveToGallery}
+                  onValueChange={toggleGalleryPref}
+                  trackColor={{ false: "#D2DDD7", true: "#86D2BE" }}
+                  thumbColor={saveToGallery ? C.green : "#F4F6F5"}
+                />
+              </View>
+              <View style={s.prefDivider} />
+              <View style={s.prefRow}>
+                <View style={s.prefCopy}>
+                  <Text style={s.prefTitle}>تحميل تلقائي عند المشاركة</Text>
+                </View>
+                <Switch
+                  value={autoDownloadOnShare}
+                  onValueChange={toggleAutoSharePref}
+                  trackColor={{ false: "#D2DDD7", true: "#86D2BE" }}
+                  thumbColor={autoDownloadOnShare ? C.green : "#F4F6F5"}
+                />
+              </View>
+
+              {/* Platform Access & Gallery Permission (compact chips) */}
+              {Platform.OS === "android" && controlConfig.showPlatformsAuth && (
+                <>
+                  <View style={s.prefDivider} />
+                  <View style={s.authHeader}>
+                    <Text style={s.authTitle}>تصاريح الحسابات والمعرض</Text>
+                    <Text style={s.authHint}>للمقاطع الخاصة والمقيّدة (مطوّل للفصل)</Text>
+                  </View>
+                  <View style={s.authGrid}>
+                    {visibleAuthPlatforms.map((item) => {
+                      const connected = Boolean(connectedPlatforms[item.key]);
+                      return (
+                        <Pressable
+                          key={item.key}
+                          disabled={busy}
+                          onPress={() => void handleConnectPlatform(item.key, item.label)}
+                          onLongPress={() => {
+                            if (connected) void handleDisconnectPlatform(item.key, item.label);
+                          }}
+                          style={({ pressed }) => [
+                            s.authChip,
+                            connected && s.authChipConnected,
+                            pressed && s.pressed,
+                          ]}
+                        >
+                          <MaterialCommunityIcons
+                            name={connected ? "check-circle" : (item.icon as never)}
+                            size={13}
+                            color={connected ? C.white : C.greenDark}
+                          />
+                          <Text style={[s.authChipText, connected && s.authChipTextConnected]}>
+                            {item.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                    <Pressable
+                      onPress={() => void handleRequestMediaPermission()}
+                      style={({ pressed }) => [
+                        s.authChip,
+                        mediaPermGranted === true && s.authChipConnected,
+                        pressed && s.pressed,
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name={mediaPermGranted === true ? "folder-check" : "folder-lock-open-outline"}
+                        size={13}
+                        color={mediaPermGranted === true ? C.white : C.greenDark}
+                      />
+                      <Text style={[s.authChipText, mediaPermGranted === true && s.authChipTextConnected]}>
+                        المعرض
+                      </Text>
+                    </Pressable>
+                  </View>
+                </>
+              )}
+
+              {/* Compact Utility Row */}
+              {controlConfig.showUtilityRow && (
+                <>
+                  <View style={s.prefDivider} />
+                  <View style={s.utilityRow}>
+                    <Pressable disabled={busy} onPress={() => void handleImportLocal()} style={({ pressed }) => [s.utilityBtn, pressed && s.pressed]}>
+                      <MaterialCommunityIcons name="file-video-outline" size={15} color={C.greenDark} />
+                      <Text style={s.utilityBtnText}>استيراد فيديو</Text>
+                    </Pressable>
+                    {Platform.OS === "android" && (
+                      <Pressable
+                        disabled={busy || updatingEngine}
+                        onPress={() => void handleUpdateEngine()}
+                        style={({ pressed }) => [s.utilityBtn, pressed && s.pressed]}
+                      >
+                        <MaterialCommunityIcons name="refresh" size={15} color={C.greenDark} />
+                        <Text style={s.utilityBtnText}>{updatingEngine ? "جارٍ التحديث…" : "تحديث المحرك"}</Text>
+                      </Pressable>
+                    )}
+                  </View>
+                </>
+              )}
             </View>
-          </View>
+
+            {/* Custom Shortcuts / Offers Managed from Admin Panel */}
+            {activeCustomItems.length > 0 && (
+              <View style={s.customGrid}>
+                {activeCustomItems.map((item) => (
+                  <Pressable
+                    key={item.id}
+                    onPress={() => {
+                      if (item.url) void Linking.openURL(item.url).catch(() => undefined);
+                    }}
+                    style={({ pressed }) => [s.customCard, pressed && s.pressed]}
+                  >
+                    <MaterialCommunityIcons name={(item.icon || "star-outline") as never} size={17} color={C.greenDark} />
+                    <View style={s.prefCopy}>
+                      <Text style={s.customTitle} numberOfLines={1}>{item.title}</Text>
+                      {!!item.subtitle && <Text style={s.customSub} numberOfLines={1}>{item.subtitle}</Text>}
+                    </View>
+                    {!!item.url && <MaterialCommunityIcons name="chevron-left" size={16} color={C.muted} />}
+                  </Pressable>
+                ))}
+              </View>
+            )}
+
+            {/* Bottom Ad Placement (if added by admin) */}
+            {controlConfig.showAdsBanner && (
+              <AdBanner
+                ads={controlConfig.ads}
+                placement="bottom"
+                onPressAd={(ad) => void trackAdClick(ad.id)}
+              />
+            )}
+          </>
         )}
-
-        {/* Share hint */}
-        <View style={s.shareHint}>
-          <View style={s.shareIcon}>
-            <MaterialCommunityIcons name="share-variant" size={18} color={C.greenDark} />
-          </View>
-          <View style={s.shareCopy}>
-            <Text style={s.shareTitle}>التحميل أثناء المشاهدة في أي تطبيق</Text>
-            <Text style={s.shareDescription}>
-              اضغط «مشاركة» داخل YouTube أو TikTok أو Instagram أو Facebook أو X واختر «Awwad Download»، أو افتح أي رابط بالتطبيق مباشرة.
-            </Text>
-          </View>
-        </View>
-
-        {/* Secondary actions: Local import & Engine update */}
-        <View style={s.utilityRow}>
-          <Pressable disabled={busy} onPress={() => void handleImportLocal()} style={({ pressed }) => [s.utilityBtn, pressed && s.pressed]}>
-            <MaterialCommunityIcons name="file-video-outline" size={17} color={C.greenDark} />
-            <Text style={s.utilityBtnText}>استيراد من الهاتف</Text>
-          </Pressable>
-          {Platform.OS === "android" && (
-            <Pressable
-              disabled={busy || updatingEngine}
-              onPress={() => void handleUpdateEngine()}
-              style={({ pressed }) => [s.utilityBtn, pressed && s.pressed]}
-            >
-              <MaterialCommunityIcons name="refresh" size={17} color={C.greenDark} />
-              <Text style={s.utilityBtnText}>{updatingEngine ? "جارٍ التحديث…" : "تحديث محرك التحميل"}</Text>
-            </Pressable>
-          )}
-        </View>
 
         <Text style={s.footer}>
-          {engineVersion ? `محرك yt-dlp: ${engineVersion} · ` : ""}
-          {currentBundleLabel(Updates)}
+          شارك من أي تطبيق واختر «Awwad Download»
+          {engineVersion ? ` · yt-dlp ${engineVersion}` : ""} · {currentBundleLabel(Updates)}
         </Text>
       </ScrollView>
+
+      {/* Admin PIN Modal */}
+      <Modal visible={adminModalOpen} transparent animationType="fade" onRequestClose={() => setAdminModalOpen(false)}>
+        <View style={s.modalBackdrop}>
+          <View style={s.modalCard}>
+            <View style={s.modalHeader}>
+              <MaterialCommunityIcons name="shield-crown" size={22} color={C.greenDark} />
+              <Text style={s.modalTitle}>دخول لوحة تحكم المسؤول</Text>
+            </View>
+            <Text style={s.modalDesc}>أدخل رمز المسؤول لإدارة الإعلانات والبانرات وإعدادات البرنامج بالكامل.</Text>
+            <TextInput
+              value={pinInput}
+              onChangeText={(t) => {
+                setPinInput(t);
+                setPinError("");
+              }}
+              placeholder="رمز الدخول"
+              placeholderTextColor="#91A09D"
+              secureTextEntry
+              autoFocus
+              style={s.modalInput}
+              textAlign="center"
+              onSubmitEditing={() => void submitAdminPin()}
+            />
+            {!!pinError && <Text style={s.modalError}>{pinError}</Text>}
+            <View style={s.modalActions}>
+              <Pressable onPress={() => setAdminModalOpen(false)} style={s.modalCancelBtn}>
+                <Text style={s.modalCancelText}>إلغاء</Text>
+              </Pressable>
+              <Pressable disabled={verifyingPin} onPress={() => void submitAdminPin()} style={s.modalSubmitBtn}>
+                <Text style={s.modalSubmitText}>{verifyingPin ? "جارٍ التحقق…" : "دخول"}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScreenContainer>
   );
 }
 
 const s = StyleSheet.create({
-  page: { paddingHorizontal: 18, paddingTop: 12, paddingBottom: 30, gap: 15 },
-  topline: { minHeight: 52, flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between" },
-  brandBlock: { flexDirection: "row-reverse", alignItems: "center", gap: 11 },
-  logo: { width: 42, height: 42, borderRadius: 15, backgroundColor: C.green, alignItems: "center", justifyContent: "center" },
-  brandName: { color: C.ink, fontSize: 18, lineHeight: 28, fontWeight: "800", textAlign: "right" },
-  brandCaption: { color: C.muted, fontSize: 10, lineHeight: 16, textAlign: "right" },
-  secureBadge: { flexDirection: "row-reverse", alignItems: "center", gap: 5, paddingHorizontal: 10, paddingVertical: 7, backgroundColor: "#EAF4EE", borderRadius: 20 },
-  secureText: { color: C.greenDark, fontSize: 10, fontWeight: "700" },
+  page: { paddingHorizontal: 14, paddingTop: 8, paddingBottom: 18, gap: 9 },
 
-  hero: { borderRadius: 26, backgroundColor: C.deep, paddingHorizontal: 20, paddingVertical: 22, overflow: "hidden", gap: 10 },
-  heroDecoOne: { position: "absolute", width: 180, height: 180, borderRadius: 100, backgroundColor: "#1A5A4F", top: -105, left: -38 },
-  heroDecoTwo: { position: "absolute", width: 130, height: 130, borderRadius: 100, borderColor: "#B4DFCB22", borderWidth: 1, bottom: -70, right: -18 },
-  heroTag: { alignSelf: "flex-end", flexDirection: "row-reverse", alignItems: "center", gap: 7, backgroundColor: "#FFFFFF14", borderRadius: 30, paddingHorizontal: 10, paddingVertical: 5 },
-  liveDot: { height: 6, width: 6, borderRadius: 4, backgroundColor: "#A5E6BE" },
-  heroTagText: { color: "#C6E5D8", fontSize: 10, fontWeight: "600" },
-  heroTitle: { color: C.white, fontSize: 25, lineHeight: 38, fontWeight: "800", textAlign: "right", marginTop: 2 },
-  heroSubtitle: { color: "#D2E5DF", fontSize: 12, lineHeight: 21, textAlign: "right" },
-  platformsRow: { flexDirection: "row-reverse", flexWrap: "wrap", gap: 6, marginTop: 4 },
-  platformChip: { flexDirection: "row-reverse", alignItems: "center", gap: 4, backgroundColor: "#FFFFFF18", borderRadius: 20, paddingHorizontal: 9, paddingVertical: 5 },
+  topline: { minHeight: 42, flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between" },
+  brandBlock: { flexDirection: "row-reverse", alignItems: "center", gap: 9, flex: 1 },
+  logo: { width: 36, height: 36, borderRadius: 12, backgroundColor: C.green, alignItems: "center", justifyContent: "center" },
+  brandName: { color: C.ink, fontSize: 16, lineHeight: 22, fontWeight: "800", textAlign: "right" },
+  brandCaption: { color: C.muted, fontSize: 10, lineHeight: 14, textAlign: "right" },
+  headerRight: { flexDirection: "row-reverse", alignItems: "center", gap: 6 },
+  secureBadge: { flexDirection: "row-reverse", alignItems: "center", gap: 4, paddingHorizontal: 8, paddingVertical: 5, backgroundColor: "#EAF4EE", borderRadius: 16 },
+  secureText: { color: C.greenDark, fontSize: 10, fontWeight: "700" },
+  adminBtn: { width: 32, height: 32, borderRadius: 11, backgroundColor: "#EAF4EE", alignItems: "center", justifyContent: "center" },
+
+  noticeBanner: { flexDirection: "row-reverse", alignItems: "center", gap: 7, backgroundColor: "#FEF3C7", borderColor: "#FCD34D", borderWidth: 1, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 7 },
+  noticeBannerText: { flex: 1, color: "#92400E", fontSize: 11, fontWeight: "700", textAlign: "right" },
+
+  maintenanceCard: { backgroundColor: "#FFFBEB", borderColor: "#FCD34D", borderWidth: 1, borderRadius: 18, padding: 20, alignItems: "center", gap: 8, marginVertical: 12 },
+  maintenanceTitle: { color: "#92400E", fontSize: 16, fontWeight: "800", textAlign: "center" },
+  maintenanceText: { color: "#78350F", fontSize: 12, textAlign: "center", lineHeight: 19 },
+
+  heroCompact: { borderRadius: 18, backgroundColor: C.deep, paddingHorizontal: 14, paddingVertical: 11, gap: 6 },
+  heroTopRow: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between" },
+  livePill: { flexDirection: "row-reverse", alignItems: "center", gap: 5, backgroundColor: "#FFFFFF18", borderRadius: 20, paddingHorizontal: 8, paddingVertical: 3 },
+  liveDot: { height: 5, width: 5, borderRadius: 3, backgroundColor: "#A5E6BE" },
+  livePillText: { color: "#CBE8DC", fontSize: 9, fontWeight: "700" },
+  heroTitle: { color: C.white, fontSize: 16, lineHeight: 23, fontWeight: "800", textAlign: "right" },
+  platformsRow: { flexDirection: "row-reverse", flexWrap: "wrap", gap: 5, marginTop: 1 },
+  platformChip: { flexDirection: "row-reverse", alignItems: "center", gap: 4, backgroundColor: "#FFFFFF1A", borderRadius: 14, paddingHorizontal: 8, paddingVertical: 3 },
   platformChipText: { color: C.white, fontSize: 10, fontWeight: "700" },
 
-  sectionHeading: { flexDirection: "row-reverse", alignItems: "baseline", justifyContent: "space-between", marginTop: 2 },
-  sectionTitle: { color: C.ink, fontSize: 16, fontWeight: "800", textAlign: "right" },
-  sectionHint: { color: C.muted, fontSize: 10, textAlign: "left" },
-
-  inputCard: { backgroundColor: C.white, borderColor: C.line, borderWidth: 1, borderRadius: 20, paddingHorizontal: 15, paddingTop: 13, paddingBottom: 11, gap: 8 },
+  inputCard: { backgroundColor: C.white, borderColor: C.line, borderWidth: 1, borderRadius: 16, paddingHorizontal: 12, paddingTop: 8, paddingBottom: 8, gap: 6 },
   inputCardError: { borderColor: "#EDB5AD" },
-  inputLabelRow: { flexDirection: "row-reverse", alignItems: "center", gap: 7 },
-  inputLabel: { flex: 1, color: C.ink, fontSize: 11, lineHeight: 20, fontWeight: "700", textAlign: "right" },
-  textInput: { color: C.ink, minHeight: 42, paddingHorizontal: 2, fontSize: 13, writingDirection: "ltr" },
-  inputBottom: { minHeight: 28, flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  textInput: { color: C.ink, minHeight: 38, paddingHorizontal: 2, fontSize: 13, writingDirection: "ltr" },
+  inputBottom: { minHeight: 26, flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between", gap: 6 },
   inputActions: { flexDirection: "row-reverse", alignItems: "center", gap: 8 },
-  pasteChip: { flexDirection: "row-reverse", alignItems: "center", gap: 5, backgroundColor: "#EAF4EE", borderRadius: 16, paddingHorizontal: 10, paddingVertical: 6 },
+  pasteChip: { flexDirection: "row-reverse", alignItems: "center", gap: 4, backgroundColor: "#EAF4EE", borderRadius: 12, paddingHorizontal: 9, paddingVertical: 5 },
   pasteText: { color: C.greenDark, fontSize: 11, fontWeight: "700" },
-  platformPill: { flexDirection: "row-reverse", alignItems: "center", gap: 5, borderRadius: 30, backgroundColor: "#EBF6F0", paddingHorizontal: 9, paddingVertical: 5 },
+  platformPill: { flexDirection: "row-reverse", alignItems: "center", gap: 4, borderRadius: 20, backgroundColor: "#EBF6F0", paddingHorizontal: 8, paddingVertical: 4 },
   platformText: { color: C.greenDark, fontSize: 9, fontWeight: "700" },
-  platformDot: { width: 3, height: 3, borderRadius: 3, backgroundColor: "#92B4A3" },
+  platformDot: { width: 3, height: 3, borderRadius: 2, backgroundColor: "#92B4A3" },
   clearButton: { padding: 4 },
   clearText: { color: C.muted, fontSize: 11, fontWeight: "600" },
 
-  previewCard: { backgroundColor: C.white, borderColor: "#D3E8DB", borderWidth: 1, borderRadius: 20, padding: 14, gap: 12 },
-  previewHeader: { flexDirection: "row-reverse", gap: 12, alignItems: "center" },
-  thumbnail: { width: 92, height: 68, borderRadius: 12, backgroundColor: "#E5EBE7" },
-  previewInfo: { flex: 1, gap: 4 },
-  previewBadges: { flexDirection: "row-reverse", alignItems: "center", gap: 6 },
-  miniBadge: { flexDirection: "row-reverse", alignItems: "center", gap: 4, backgroundColor: "#EAF4EE", borderRadius: 12, paddingHorizontal: 7, paddingVertical: 3 },
-  miniBadgeText: { color: C.greenDark, fontSize: 10, fontWeight: "700" },
-  previewTitle: { color: C.ink, fontSize: 13, lineHeight: 20, fontWeight: "800", textAlign: "right" },
-  previewUploader: { color: C.muted, fontSize: 10, textAlign: "right" },
-  qualityHeading: { color: C.ink, fontSize: 12, fontWeight: "700", textAlign: "right" },
-  qualityGrid: { flexDirection: "row-reverse", flexWrap: "wrap", gap: 8 },
-  qualityChip: { flexDirection: "row-reverse", alignItems: "center", gap: 4, borderRadius: 14, borderWidth: 1, borderColor: "#CDE2D6", backgroundColor: "#F3F9F6", paddingHorizontal: 12, paddingVertical: 8 },
+  previewCard: { backgroundColor: C.white, borderColor: "#D3E8DB", borderWidth: 1, borderRadius: 16, padding: 11, gap: 9 },
+  previewHeader: { flexDirection: "row-reverse", gap: 10, alignItems: "center" },
+  thumbnail: { width: 76, height: 56, borderRadius: 10, backgroundColor: "#E5EBE7" },
+  previewInfo: { flex: 1, gap: 3 },
+  previewBadges: { flexDirection: "row-reverse", alignItems: "center", gap: 5 },
+  miniBadge: { flexDirection: "row-reverse", alignItems: "center", gap: 3, backgroundColor: "#EAF4EE", borderRadius: 10, paddingHorizontal: 6, paddingVertical: 2 },
+  miniBadgeText: { color: C.greenDark, fontSize: 9, fontWeight: "700" },
+  previewTitle: { color: C.ink, fontSize: 12, lineHeight: 17, fontWeight: "800", textAlign: "right" },
+  qualityGrid: { flexDirection: "row-reverse", flexWrap: "wrap", gap: 6 },
+  qualityChip: { flexDirection: "row-reverse", alignItems: "center", gap: 4, borderRadius: 11, borderWidth: 1, borderColor: "#CDE2D6", backgroundColor: "#F3F9F6", paddingHorizontal: 10, paddingVertical: 6 },
   qualityChipActive: { backgroundColor: C.green, borderColor: C.green },
-  qualityChipText: { color: C.greenDark, fontSize: 12, fontWeight: "700" },
+  qualityChipText: { color: C.greenDark, fontSize: 11, fontWeight: "700" },
   qualityChipTextActive: { color: C.white },
 
-  infoCard: { backgroundColor: "#F0F8F3", borderColor: "#D3E8DB", borderWidth: 1, borderRadius: 18, padding: 14, gap: 8 },
-  infoHeading: { flexDirection: "row-reverse", alignItems: "center", gap: 7 },
-  infoTitle: { flex: 1, color: C.greenDark, fontSize: 12, fontWeight: "800", textAlign: "right" },
-  videoTitle: { color: C.ink, fontSize: 12, fontWeight: "600", textAlign: "right" },
+  infoCard: { backgroundColor: "#F0F8F3", borderColor: "#D3E8DB", borderWidth: 1, borderRadius: 13, paddingHorizontal: 11, paddingVertical: 9, flexDirection: "row-reverse", alignItems: "center", gap: 7 },
+  infoTitle: { flex: 1, color: C.greenDark, fontSize: 11, fontWeight: "800", textAlign: "right" },
 
-  primaryButton: { minHeight: 54, borderRadius: 18, backgroundColor: C.green, flexDirection: "row-reverse", alignItems: "center", justifyContent: "center", gap: 10, shadowColor: "#176D59", shadowOpacity: 0.18, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 3 },
-  primaryButtonText: { color: C.white, fontSize: 15, fontWeight: "800", textAlign: "center" },
-  secondaryButton: { minHeight: 48, borderRadius: 16, borderWidth: 1, borderColor: "#B9D9C7", backgroundColor: "#EDF7F0", flexDirection: "row-reverse", alignItems: "center", justifyContent: "center", gap: 8 },
-  secondaryButtonText: { color: C.greenDark, fontSize: 13, fontWeight: "800" },
-  cancelButton: { minHeight: 46, borderRadius: 16, borderWidth: 1, borderColor: "#EDB5AD", backgroundColor: C.dangerBg, flexDirection: "row-reverse", alignItems: "center", justifyContent: "center", gap: 8 },
-  cancelButtonText: { color: C.danger, fontSize: 14, fontWeight: "800" },
-  pressed: { opacity: 0.83, transform: [{ scale: 0.99 }] },
+  primaryButton: { minHeight: 46, borderRadius: 15, backgroundColor: C.green, flexDirection: "row-reverse", alignItems: "center", justifyContent: "center", gap: 8, shadowColor: "#176D59", shadowOpacity: 0.16, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 2 },
+  primaryButtonText: { color: C.white, fontSize: 14, fontWeight: "800", textAlign: "center" },
+  secondaryButton: { minHeight: 40, borderRadius: 13, borderWidth: 1, borderColor: "#B9D9C7", backgroundColor: "#EDF7F0", flexDirection: "row-reverse", alignItems: "center", justifyContent: "center", gap: 7 },
+  secondaryButtonText: { color: C.greenDark, fontSize: 12, fontWeight: "800" },
+  cancelButton: { minHeight: 40, borderRadius: 13, borderWidth: 1, borderColor: "#EDB5AD", backgroundColor: C.dangerBg, flexDirection: "row-reverse", alignItems: "center", justifyContent: "center", gap: 7 },
+  cancelButtonText: { color: C.danger, fontSize: 13, fontWeight: "800" },
+  pressed: { opacity: 0.85, transform: [{ scale: 0.99 }] },
   disabled: { opacity: 0.55 },
 
-  errorBox: { backgroundColor: C.dangerBg, borderRadius: 13, paddingHorizontal: 12, paddingVertical: 11, gap: 9 },
-  errorRow: { flexDirection: "row-reverse", alignItems: "flex-start", gap: 9 },
-  errorText: { color: C.danger, flex: 1, fontSize: 11, lineHeight: 18, textAlign: "right" },
-  errorAuthBtn: { alignSelf: "flex-end", flexDirection: "row-reverse", alignItems: "center", gap: 6, backgroundColor: C.green, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8 },
+  errorBox: { backgroundColor: C.dangerBg, borderRadius: 12, paddingHorizontal: 11, paddingVertical: 9, gap: 7 },
+  errorRow: { flexDirection: "row-reverse", alignItems: "flex-start", gap: 7 },
+  errorText: { color: C.danger, flex: 1, fontSize: 11, lineHeight: 16, textAlign: "right" },
+  errorAuthBtn: { alignSelf: "flex-end", flexDirection: "row-reverse", alignItems: "center", gap: 5, backgroundColor: C.green, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6 },
   errorAuthBtnText: { color: C.white, fontSize: 11, fontWeight: "700" },
-  statusBox: { gap: 8, paddingHorizontal: 3 },
+  statusBox: { gap: 5, paddingHorizontal: 2 },
   statusLine: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between", gap: 8 },
   statusText: { color: C.greenDark, fontSize: 11, fontWeight: "600", textAlign: "right", flex: 1 },
-  progressTrack: { height: 7, borderRadius: 10, backgroundColor: "#DDEBE3", overflow: "hidden" },
-  progressFill: { height: 7, backgroundColor: C.green, borderRadius: 10, alignSelf: "flex-end" },
+  progressTrack: { height: 6, borderRadius: 8, backgroundColor: "#DDEBE3", overflow: "hidden" },
+  progressFill: { height: 6, backgroundColor: C.green, borderRadius: 8, alignSelf: "flex-end" },
 
-  prefsCard: { backgroundColor: C.white, borderColor: C.line, borderWidth: 1, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 10, gap: 10 },
-  prefRow: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between", gap: 10 },
-  prefCopy: { flex: 1, gap: 2 },
+  unifiedCard: { backgroundColor: C.white, borderColor: C.line, borderWidth: 1, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 9, gap: 8 },
+  prefRow: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between", gap: 8, minHeight: 30 },
+  prefCopy: { flex: 1 },
   prefTitle: { color: C.ink, fontSize: 12, fontWeight: "700", textAlign: "right" },
-  prefDesc: { color: C.muted, fontSize: 10, textAlign: "right", lineHeight: 15 },
   prefDivider: { height: 1, backgroundColor: C.line },
 
-  authCard: { backgroundColor: C.white, borderColor: "#D3E8DB", borderWidth: 1, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 12, gap: 10 },
-  authHeader: { flexDirection: "row-reverse", alignItems: "flex-start", gap: 9 },
-  authGrid: { flexDirection: "row-reverse", flexWrap: "wrap", gap: 8 },
-  authChip: { flexDirection: "row-reverse", alignItems: "center", gap: 5, borderRadius: 14, borderWidth: 1, borderColor: "#CDE2D6", backgroundColor: "#F3F9F6", paddingHorizontal: 11, paddingVertical: 7 },
+  authHeader: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between", gap: 6 },
+  authTitle: { color: C.ink, fontSize: 11, fontWeight: "800", textAlign: "right" },
+  authHint: { color: C.muted, fontSize: 9, textAlign: "left" },
+  authGrid: { flexDirection: "row-reverse", flexWrap: "wrap", gap: 6 },
+  authChip: { flexDirection: "row-reverse", alignItems: "center", gap: 4, borderRadius: 11, borderWidth: 1, borderColor: "#CDE2D6", backgroundColor: "#F3F9F6", paddingHorizontal: 9, paddingVertical: 5 },
   authChipConnected: { backgroundColor: C.green, borderColor: C.green },
-  authChipText: { color: C.greenDark, fontSize: 11, fontWeight: "700" },
+  authChipText: { color: C.greenDark, fontSize: 10, fontWeight: "700" },
   authChipTextConnected: { color: C.white },
 
-  shareHint: { backgroundColor: "#EEF3EF", borderRadius: 17, paddingHorizontal: 12, paddingVertical: 11, flexDirection: "row-reverse", alignItems: "center", gap: 11 },
-  shareIcon: { width: 38, height: 38, borderRadius: 13, backgroundColor: "#DCEDE4", alignItems: "center", justifyContent: "center" },
-  shareCopy: { flex: 1, gap: 3 },
-  shareTitle: { color: C.ink, fontSize: 11, fontWeight: "800", textAlign: "right" },
-  shareDescription: { color: C.muted, fontSize: 10, lineHeight: 17, textAlign: "right" },
-
-  utilityRow: { flexDirection: "row-reverse", gap: 10 },
-  utilityBtn: { flex: 1, minHeight: 44, borderRadius: 14, borderWidth: 1, borderColor: "#CFE3D7", backgroundColor: C.white, flexDirection: "row-reverse", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 10 },
+  utilityRow: { flexDirection: "row-reverse", gap: 8 },
+  utilityBtn: { flex: 1, minHeight: 36, borderRadius: 11, borderWidth: 1, borderColor: "#CFE3D7", backgroundColor: "#F8FBFA", flexDirection: "row-reverse", alignItems: "center", justifyContent: "center", gap: 5, paddingHorizontal: 8 },
   utilityBtnText: { color: C.greenDark, fontSize: 11, fontWeight: "700" },
 
-  footer: { color: "#92A19B", fontSize: 9, textAlign: "center", marginTop: -2 },
+  customGrid: { gap: 7 },
+  customCard: { backgroundColor: C.white, borderColor: C.line, borderWidth: 1, borderRadius: 13, paddingHorizontal: 11, paddingVertical: 9, flexDirection: "row-reverse", alignItems: "center", gap: 8 },
+  customTitle: { color: C.ink, fontSize: 12, fontWeight: "700", textAlign: "right" },
+  customSub: { color: C.muted, fontSize: 10, textAlign: "right" },
+
+  footer: { color: "#8C9C96", fontSize: 9, textAlign: "center", marginTop: 2 },
+
+  modalBackdrop: { flex: 1, backgroundColor: "rgba(15, 35, 30, 0.55)", justifyContent: "center", padding: 22 },
+  modalCard: { backgroundColor: C.white, borderRadius: 20, padding: 18, gap: 11 },
+  modalHeader: { flexDirection: "row-reverse", alignItems: "center", gap: 8 },
+  modalTitle: { color: C.ink, fontSize: 16, fontWeight: "800" },
+  modalDesc: { color: C.muted, fontSize: 12, textAlign: "right", lineHeight: 18 },
+  modalInput: { borderWidth: 1, borderColor: "#C5D8CD", borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16, color: C.ink, backgroundColor: "#F9FBFA" },
+  modalError: { color: C.danger, fontSize: 11, textAlign: "right", fontWeight: "700" },
+  modalActions: { flexDirection: "row-reverse", gap: 8, marginTop: 2 },
+  modalSubmitBtn: { flex: 1, backgroundColor: C.green, borderRadius: 12, paddingVertical: 11, alignItems: "center" },
+  modalSubmitText: { color: C.white, fontSize: 13, fontWeight: "800" },
+  modalCancelBtn: { flex: 1, backgroundColor: "#EEF3F0", borderRadius: 12, paddingVertical: 11, alignItems: "center" },
+  modalCancelText: { color: C.ink, fontSize: 13, fontWeight: "700" },
 });

@@ -25,4 +25,9 @@ export const users = mysqlTable("users", {
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 
-// TODO: Add your tables here
+export const appControlStates = mysqlTable("app_control_states", {
+  id: int("id").primaryKey(),
+  configJson: text("configJson").notNull(),
+  adminPinHash: varchar("adminPinHash", { length: 128 }).notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
