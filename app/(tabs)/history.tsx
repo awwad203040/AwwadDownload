@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Modal, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import * as FileSystem from "expo-file-system/legacy";
+import { Image } from "expo-image";
 import * as MediaLibrary from "expo-media-library/legacy";
 import * as Sharing from "expo-sharing";
 import { VideoView, useVideoPlayer } from "expo-video";
@@ -67,7 +68,7 @@ export default function HistoryScreen() {
   return (
     <ScreenContainer edges={["top", "left", "right"]} style={{ backgroundColor: C.paper }}>
       <ScrollView contentContainerStyle={s.page} showsVerticalScrollIndicator={false}>
-        <View style={s.header}><View style={s.headerMark}><MaterialCommunityIcons name="history" size={22} color={C.white} /></View><View style={{ flex: 1 }}><Text style={s.title}>سجل التنزيلات</Text><Text style={s.subtitle}>ملفاتك المحفوظة على هذا الجهاز</Text></View><View style={s.count}><Text style={s.countText}>{records.length}</Text></View></View>
+        <View style={s.header}><Image source={require("@/assets/images/icon.png")} style={s.headerMark} contentFit="cover" /><View style={{ flex: 1 }}><Text style={s.title}>سجل التنزيلات</Text><Text style={s.subtitle}>ملفاتك المحفوظة على هذا الجهاز</Text></View><View style={s.count}><Text style={s.countText}>{records.length}</Text></View></View>
         {records.length === 0 ? (
           <View style={s.emptyCard}>
             <View style={s.emptyIcon}><MaterialCommunityIcons name="download-box-outline" size={38} color={C.green} /></View>
@@ -90,7 +91,7 @@ export default function HistoryScreen() {
 const s = StyleSheet.create({
   page: { flexGrow: 1, paddingHorizontal: 19, paddingTop: 18, paddingBottom: 30, gap: 13 },
   header: { flexDirection: "row-reverse", alignItems: "center", gap: 12, marginBottom: 6 },
-  headerMark: { width: 45, height: 45, borderRadius: 16, backgroundColor: C.dark, alignItems: "center", justifyContent: "center" },
+  headerMark: { width: 45, height: 45, borderRadius: 14, backgroundColor: C.dark },
   title: { color: C.ink, fontSize: 19, fontWeight: "800", textAlign: "right" }, subtitle: { color: C.muted, fontSize: 10, textAlign: "right", marginTop: 3 },
   count: { minWidth: 29, height: 29, borderRadius: 12, backgroundColor: C.pale, alignItems: "center", justifyContent: "center", paddingHorizontal: 7 }, countText: { color: C.green, fontSize: 12, fontWeight: "800" },
   emptyCard: { flex: 1, minHeight: 330, backgroundColor: C.white, borderColor: C.line, borderWidth: 1, borderRadius: 26, alignItems: "center", justifyContent: "center", padding: 28, gap: 12 },

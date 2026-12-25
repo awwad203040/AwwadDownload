@@ -88,14 +88,14 @@ const config: ExpoConfig = {
   },
   android: {
     adaptiveIcon: {
-      backgroundColor: "#E6F4FE",
+      backgroundColor: "#0F5C4E",
       foregroundImage: "./assets/images/android-icon-foreground.png",
       backgroundImage: "./assets/images/android-icon-background.png",
       monochromeImage: "./assets/images/android-icon-monochrome.png",
     },
     predictiveBackGestureEnabled: false,
     package: env.androidPackage,
-    versionCode: Math.max(26, Number.parseInt(process.env.GITHUB_RUN_NUMBER ?? "26", 10) || 26),
+    versionCode: Math.max(27, Number.parseInt(process.env.GITHUB_RUN_NUMBER ?? "27", 10) || 27),
     permissions: ["POST_NOTIFICATIONS"],
     intentFilters: [
       {
@@ -144,9 +144,9 @@ const config: ExpoConfig = {
         image: "./assets/images/splash-icon.png",
         imageWidth: 200,
         resizeMode: "contain",
-        backgroundColor: "#ffffff",
+        backgroundColor: "#0F5C4E",
         dark: {
-          backgroundColor: "#000000",
+          backgroundColor: "#0B3833",
         },
       },
     ],

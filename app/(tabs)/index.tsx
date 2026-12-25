@@ -565,9 +565,7 @@ export default function HomeScreen() {
         {/* Compact Brand Header */}
         <View style={s.topline}>
           <Pressable onLongPress={openAdminPrompt} style={s.brandBlock}>
-            <View style={s.logo}>
-              <MaterialCommunityIcons name="arrow-down-bold" size={20} color={C.white} />
-            </View>
+            <Image source={require("@/assets/images/icon.png")} style={s.logo} contentFit="cover" />
             <View>
               <Text style={s.brandName}>{controlConfig.brandName}</Text>
               <Text style={s.brandCaption} numberOfLines={1}>{controlConfig.brandCaption}</Text>
@@ -1004,7 +1002,7 @@ const s = StyleSheet.create({
 
   topline: { minHeight: 42, flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between" },
   brandBlock: { flexDirection: "row-reverse", alignItems: "center", gap: 9, flex: 1 },
-  logo: { width: 36, height: 36, borderRadius: 12, backgroundColor: C.green, alignItems: "center", justifyContent: "center" },
+  logo: { width: 40, height: 40, borderRadius: 12, backgroundColor: C.green },
   brandName: { color: C.ink, fontSize: 16, lineHeight: 22, fontWeight: "800", textAlign: "right" },
   brandCaption: { color: C.muted, fontSize: 10, lineHeight: 14, textAlign: "right" },
   headerRight: { flexDirection: "row-reverse", alignItems: "center", gap: 6 },
