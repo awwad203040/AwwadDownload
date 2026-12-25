@@ -589,20 +589,6 @@ export default function HomeScreen() {
           </View>
         </View>
 
-        {/* Dedicated Owner Control Card (Admin APK Edition Only) */}
-        {adminEdition && (
-          <Pressable onPress={openAdminPrompt} style={({ pressed }) => [s.adminBannerCard, pressed && s.pressed]}>
-            <View style={s.adminBannerCopy}>
-              <Text style={s.adminBannerTitle}>نسخة المسؤول الكاملة — إدارة البرنامج</Text>
-              <Text style={s.adminBannerSub}>اضغط لفتح لوحة التحكم: رفع بنرات المتاجر، الفلاش، الإعلانات، وتعديل الواجهة</Text>
-            </View>
-            <View style={s.adminBannerPill}>
-              <MaterialCommunityIcons name="shield-crown" size={16} color={C.greenDark} />
-              <Text style={s.adminBannerPillText}>لوحة التحكم</Text>
-            </View>
-          </Pressable>
-        )}
-
         {/* Top Announcement Strip (Controlled from Admin Panel) */}
         {controlConfig.noticeEnabled && !!controlConfig.noticeText && (
           <View style={s.noticeBanner}>
@@ -1033,12 +1019,6 @@ const s = StyleSheet.create({
   secureText: { color: C.greenDark, fontSize: 10, fontWeight: "700" },
   adminBtn: { flexDirection: "row-reverse", alignItems: "center", gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, backgroundColor: C.greenDark },
   adminBtnText: { color: C.white, fontSize: 10, fontWeight: "800" },
-  adminBannerCard: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between", gap: 8, backgroundColor: "#0B3B32", borderRadius: 16, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: "#247A65" },
-  adminBannerCopy: { flex: 1, gap: 2 },
-  adminBannerTitle: { color: C.white, fontSize: 12, fontWeight: "800", textAlign: "right" },
-  adminBannerSub: { color: "#BCE8DA", fontSize: 10, lineHeight: 14, textAlign: "right" },
-  adminBannerPill: { flexDirection: "row-reverse", alignItems: "center", gap: 4, backgroundColor: "#FEF08A", borderRadius: 11, paddingHorizontal: 9, paddingVertical: 6 },
-  adminBannerPillText: { color: C.greenDark, fontSize: 11, fontWeight: "800" },
 
   noticeBanner: { flexDirection: "row-reverse", alignItems: "center", gap: 7, backgroundColor: "#FEF3C7", borderColor: "#FCD34D", borderWidth: 1, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 7 },
   noticeBannerText: { flex: 1, color: "#92400E", fontSize: 11, fontWeight: "700", textAlign: "right" },
