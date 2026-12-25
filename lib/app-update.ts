@@ -53,6 +53,32 @@ export async function applyAvailableUpdate(
   }
 }
 
+export type StageUpdateOutcome =
+  | "disabled"
+  | "up-to-date"
+  | "ready"
+  | "failed";
+
+/**
+ * Download an available OTA update silently in the background without calling
+ * `reloadAsync()` on launch (so startup never blinks or loops). The downloaded
+ * update applies automatically on the next app launch, or immediately if the
+ * user taps the "apply now" prompt.
+ */
+export async function stageAvailableUpdateSilently(
+  updates: AppUpdatesModule,
+): Promise<StageUpdateOutcome> {
+  if (!updates.isEnabled) return "disabled";
+  try {
+    const check = await updates.checkForUpdateAsync();
+    if (!check.isAvailable) return "up-to-date";
+    const fetched = await updates.fetchUpdateAsync();
+    return fetched.isNew ? "ready" : "up-to-date";
+  } catch {
+    return "failed";
+  }
+}
+
 /**
  * Short human-readable label of the JavaScript bundle currently running, so
  * the user (and support screenshots) can tell whether an OTA update has

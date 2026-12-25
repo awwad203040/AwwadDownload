@@ -76,7 +76,7 @@ const config: ExpoConfig = {
   updates: {
     enabled: true,
     url: `${updatesBaseUrl}/api/updates`,
-    checkAutomatically: "NEVER",
+    checkAutomatically: "ON_LOAD",
     fallbackToCacheTimeout: 0,
   },
   extra: publicRuntime,
@@ -100,7 +100,7 @@ const config: ExpoConfig = {
     },
     predictiveBackGestureEnabled: false,
     package: env.androidPackage,
-    versionCode: Math.max(31, Number.parseInt(process.env.GITHUB_RUN_NUMBER ?? "31", 10) || 31),
+    versionCode: Math.max(32, Number.parseInt(process.env.GITHUB_RUN_NUMBER ?? "32", 10) || 32),
     permissions: ["POST_NOTIFICATIONS"],
     intentFilters: [
       {

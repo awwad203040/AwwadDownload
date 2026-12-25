@@ -123,6 +123,26 @@ jobs:
       - name: Install JavaScript dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Export Android OTA bundle (Admin Edition)
+        run: pnpm exec expo export --platform android --output-dir dist-ota-admin
+
+      - name: Resolve Admin runtime version
+        id: ota-runtime-admin
+        shell: bash
+        run: |
+          runtime_version="$(pnpm exec expo-updates runtimeversion:resolve --platform android | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const value=JSON.parse(s.trim().split(/\r?\n/).at(-1)).runtimeVersion;if(!value)process.exit(1);console.log(value)})')"
+          test -n "$runtime_version"
+          echo "runtime_version=$runtime_version" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare Admin OTA manifest and release assets
+        env:
+          OTA_RELEASE_TAG: apk-build-${{ github.run_number }}
+          OTA_RUNTIME_VERSION: ${{ steps.ota-runtime-admin.outputs.runtime_version }}
+          OTA_EXPORT_DIR: dist-ota-admin
+          OTA_RELEASE_ASSET_DIR: release-ota-admin
+          OTA_MANIFEST_FILENAME: expo-update-manifest-admin.json
+        run: node scripts/build-ota-release.mjs
+
       - name: Generate native Android project (Admin Edition)
         run: pnpm exec expo prebuild --platform android --no-install
 
@@ -144,11 +164,12 @@ jobs:
           "$BUILD_TOOLS_DIR/zipalign" -c -p -v 4 "$APK" >/dev/null
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK"
 
-      - name: Stage Admin APK release assets
+      - name: Stage Admin APK and OTA release assets
         run: |
           mkdir -p out-admin
           cp android/app/build/outputs/apk/release/app-release.apk "out-admin/AwwadDownload-Admin.apk"
           cp android/app/build/outputs/apk/release/app-release.apk "out-admin/AwwadDownload-Admin-v${{ github.run_number }}.apk"
+          cp -r release-ota-admin/* out-admin/
 
       - name: Upload Admin build artifact
         uses: actions/upload-artifact@v4

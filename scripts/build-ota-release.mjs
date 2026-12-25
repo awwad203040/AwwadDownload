@@ -90,10 +90,11 @@ const manifest = {
   extra: {},
 };
 
+const manifestFilename = process.env.OTA_MANIFEST_FILENAME || "expo-update-manifest.json";
 await writeFile(
-  path.join(outputDir, "expo-update-manifest.json"),
+  path.join(outputDir, manifestFilename),
   JSON.stringify(manifest),
 );
 console.log(
-  `Prepared Android OTA manifest ${manifest.id} for runtime ${runtimeVersion} with ${assets.length} assets.`,
+  `Prepared Android OTA manifest ${manifest.id} (${manifestFilename}) for runtime ${runtimeVersion} with ${assets.length} assets.`,
 );

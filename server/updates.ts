@@ -1,7 +1,9 @@
 import type { Express, Request, Response } from "express";
 
-const MANIFEST_URL =
-  "https://github.com/awwad203040/AwwadDownload/releases/latest/download/expo-update-manifest.json";
+const MANIFEST_URLS = [
+  "https://github.com/awwad203040/AwwadDownload/releases/latest/download/expo-update-manifest.json",
+  "https://github.com/awwad203040/AwwadDownload/releases/latest/download/expo-update-manifest-admin.json",
+];
 const CACHE_MS = 30_000;
 
 type UpdateManifest = {
@@ -17,9 +19,9 @@ type CachedManifest = {
   manifest: UpdateManifest;
 };
 
-let cachedManifest: CachedManifest | null = null;
-let cachedUntil = 0;
-let pendingFetch: Promise<CachedManifest | null> | null = null;
+const cachedManifests = new Map<string, CachedManifest | null>();
+const cachedUntilMap = new Map<string, number>();
+const pendingFetches = new Map<string, Promise<CachedManifest | null>>();
 
 function setProtocolHeaders(res: Response): void {
   res.setHeader("expo-protocol-version", "1");
@@ -43,14 +45,15 @@ function isReleaseAssetUrl(value: unknown): value is string {
   }
 }
 
-async function getLatestManifest(): Promise<CachedManifest | null> {
-  if (cachedUntil > Date.now()) {
-    return cachedManifest;
+async function getManifestFromUrl(manifestUrl: string): Promise<CachedManifest | null> {
+  if ((cachedUntilMap.get(manifestUrl) ?? 0) > Date.now()) {
+    return cachedManifests.get(manifestUrl) ?? null;
   }
-  if (pendingFetch) return pendingFetch;
+  const existing = pendingFetches.get(manifestUrl);
+  if (existing) return existing;
 
-  pendingFetch = (async () => {
-    const response = await fetch(MANIFEST_URL, {
+  const task = (async () => {
+    const response = await fetch(manifestUrl, {
       headers: {
         Accept: "application/json, application/octet-stream;q=0.9, */*;q=0.8",
         "User-Agent": "AwwadDownload-Expo-Updates/1.0",
@@ -59,8 +62,8 @@ async function getLatestManifest(): Promise<CachedManifest | null> {
     });
 
     if (response.status === 404) {
-      cachedManifest = null;
-      cachedUntil = Date.now() + CACHE_MS;
+      cachedManifests.set(manifestUrl, null);
+      cachedUntilMap.set(manifestUrl, Date.now() + CACHE_MS);
       return null;
     }
     if (!response.ok) {
@@ -81,20 +84,36 @@ async function getLatestManifest(): Promise<CachedManifest | null> {
       throw new Error("The latest GitHub Release does not contain a valid Android update manifest.");
     }
 
-    cachedManifest = {
+    const entry: CachedManifest = {
       expiresAt: Date.now() + CACHE_MS,
       body,
       manifest,
     };
-    cachedUntil = cachedManifest.expiresAt;
-    return cachedManifest;
+    cachedManifests.set(manifestUrl, entry);
+    cachedUntilMap.set(manifestUrl, entry.expiresAt);
+    return entry;
   })();
 
+  pendingFetches.set(manifestUrl, task);
   try {
-    return await pendingFetch;
+    return await task;
   } finally {
-    pendingFetch = null;
+    pendingFetches.delete(manifestUrl);
   }
+}
+
+async function getLatestManifestForRuntime(runtimeVersion: string): Promise<CachedManifest | null> {
+  for (const url of MANIFEST_URLS) {
+    try {
+      const candidate = await getManifestFromUrl(url);
+      if (candidate && candidate.manifest.runtimeVersion === runtimeVersion) {
+        return candidate;
+      }
+    } catch {
+      // Try next manifest URL
+    }
+  }
+  return null;
 }
 
 function isCurrentUpdate(req: Request, manifest: UpdateManifest): boolean {
@@ -124,12 +143,8 @@ export function registerUpdateRoutes(app: Express): void {
     }
 
     try {
-      const latest = await getLatestManifest();
-      if (
-        !latest ||
-        latest.manifest.runtimeVersion !== runtimeVersion ||
-        isCurrentUpdate(req, latest.manifest)
-      ) {
+      const latest = await getLatestManifestForRuntime(runtimeVersion);
+      if (!latest || isCurrentUpdate(req, latest.manifest)) {
         res.status(204).end();
         return;
       }

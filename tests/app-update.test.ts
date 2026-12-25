@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { applyAvailableUpdate, currentBundleLabel, type AppUpdatesModule } from "../lib/app-update";
+import {
+  applyAvailableUpdate,
+  currentBundleLabel,
+  stageAvailableUpdateSilently,
+  type AppUpdatesModule,
+} from "../lib/app-update";
 
 function fakeUpdates(overrides: Partial<AppUpdatesModule> = {}): AppUpdatesModule {
   return {
@@ -53,6 +58,30 @@ describe("applyAvailableUpdate", () => {
     });
     await expect(applyAvailableUpdate(updates)).resolves.toBe("failed");
     expect(updates.reloadAsync).not.toHaveBeenCalled();
+  });
+});
+
+describe("stageAvailableUpdateSilently", () => {
+  it("downloads new OTA update without forcing reloadAsync on launch", async () => {
+    const updates = fakeUpdates({
+      checkForUpdateAsync: vi.fn(async () => ({ isAvailable: true })),
+      fetchUpdateAsync: vi.fn(async () => ({ isNew: true })),
+    });
+    await expect(stageAvailableUpdateSilently(updates)).resolves.toBe("ready");
+    expect(updates.reloadAsync).not.toHaveBeenCalled();
+  });
+
+  it("returns up-to-date when no update is available", async () => {
+    const updates = fakeUpdates();
+    await expect(stageAvailableUpdateSilently(updates)).resolves.toBe("up-to-date");
+    expect(updates.reloadAsync).not.toHaveBeenCalled();
+  });
+
+  it("swallows errors cleanly", async () => {
+    const updates = fakeUpdates({
+      checkForUpdateAsync: vi.fn(async () => { throw new Error("network"); }),
+    });
+    await expect(stageAvailableUpdateSilently(updates)).resolves.toBe("failed");
   });
 });
 

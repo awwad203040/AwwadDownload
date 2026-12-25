@@ -20,7 +20,7 @@ import {
   trackAdClick,
   verifyAdminPin,
 } from "@/lib/app-control";
-import { currentBundleLabel } from "@/lib/app-update";
+import { currentBundleLabel, stageAvailableUpdateSilently } from "@/lib/app-update";
 import { isAdminEdition } from "@/lib/app-edition";
 import { addDownload, loadDownloadHistory, updateDownload, type DownloadRecord } from "@/lib/download-history";
 import { classifyDirectFileUrl, downloadDirectFile, type DirectDownloadHandle, type DirectFileInfo } from "@/lib/direct-file";
@@ -122,6 +122,7 @@ export default function HomeScreen() {
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState("");
   const [verifyingPin, setVerifyingPin] = useState(false);
+  const [otaReady, setOtaReady] = useState(false);
 
   const lastHandledExternalUrl = useRef("");
   const operationLock = useRef(false);
@@ -143,7 +144,20 @@ export default function HomeScreen() {
       if (map[AUTO_GALLERY_KEY] === "no") setSaveToGallery(false);
       if (map[AUTO_SHARE_DL_KEY] === "yes") setAutoDownloadOnShare(true);
     }).catch(() => undefined);
-    return unsub;
+
+    let otaTimer: ReturnType<typeof setTimeout> | null = null;
+    if (Platform.OS !== "web" && !__DEV__) {
+      otaTimer = setTimeout(() => {
+        void stageAvailableUpdateSilently(Updates).then((outcome) => {
+          if (outcome === "ready") setOtaReady(true);
+        });
+      }, 3000);
+    }
+
+    return () => {
+      unsub();
+      if (otaTimer) clearTimeout(otaTimer);
+    };
   }, []);
 
   const toggleGalleryPref = (value: boolean) => {
@@ -959,6 +973,16 @@ export default function HomeScreen() {
           </>
         )}
 
+        {otaReady && (
+          <Pressable
+            onPress={() => void Updates.reloadAsync().catch(() => undefined)}
+            style={({ pressed }) => [s.otaPill, pressed && s.pressed]}
+          >
+            <MaterialCommunityIcons name="autorenew" size={15} color={C.greenDark} />
+            <Text style={s.otaPillText}>يتوفر تحديث جديد جاهز — اضغط لتفعيله الآن (أو سيتفعل تلقائيًا عند الفتح القادم)</Text>
+          </Pressable>
+        )}
+
         <Text style={s.footer}>
           شارك من أي تطبيق واختر «Awwad Download»
           {engineVersion ? ` · yt-dlp ${engineVersion}` : ""} · {currentBundleLabel(Updates)}
@@ -1111,6 +1135,8 @@ const s = StyleSheet.create({
   customTitle: { color: C.ink, fontSize: 12, fontWeight: "700", textAlign: "right" },
   customSub: { color: C.muted, fontSize: 10, textAlign: "right" },
 
+  otaPill: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "center", gap: 6, backgroundColor: "#E5F5ED", borderWidth: 1, borderColor: "#BCE0CE", borderRadius: 12, paddingHorizontal: 10, paddingVertical: 8 },
+  otaPillText: { flex: 1, color: C.greenDark, fontSize: 10, fontWeight: "700", textAlign: "right" },
   footer: { color: "#8C9C96", fontSize: 9, textAlign: "center", marginTop: 2 },
 
   modalBackdrop: { flex: 1, backgroundColor: "rgba(15, 35, 30, 0.55)", justifyContent: "center", padding: 22 },
