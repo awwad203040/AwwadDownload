@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
+import * as DocumentPicker from "expo-document-picker";
+import * as FileSystem from "expo-file-system/legacy";
+import { Image } from "expo-image";
 import { useRouter } from "expo-router";
 import { AdBanner } from "@/components/ad-banner";
 import { ScreenContainer } from "@/components/screen-container";
@@ -14,7 +17,10 @@ import {
 } from "@/lib/app-control";
 import {
   AD_ACCENT_COLORS,
+  AD_FLASH_STYLES,
   type AdBannerItem,
+  type AdFlashStyle,
+  type AdOpenMode,
   type AppControlConfig,
   type CustomShortcutItem,
   type SupportedPlatformKey,
@@ -44,6 +50,18 @@ const SHORTCUT_ICONS = [
   { label: "رابط", value: "web" },
 ] as const;
 
+async function copyPickedMediaToAdStore(sourceUri: string, filename?: string): Promise<string> {
+  const baseDir = FileSystem.documentDirectory;
+  if (!baseDir) return sourceUri;
+  const mediaDir = `${baseDir}ad-media/`;
+  await FileSystem.makeDirectoryAsync(mediaDir, { intermediates: true }).catch(() => undefined);
+  const extMatch = (filename || sourceUri).match(/\.(png|jpg|jpeg|webp|gif|mp4|mov|m4v|webm)$/i);
+  const ext = extMatch ? extMatch[0].toLowerCase() : ".dat";
+  const dest = `${mediaDir}ad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}${ext}`;
+  await FileSystem.copyAsync({ from: sourceUri, to: dest });
+  return dest;
+}
+
 export default function AdminPanelScreen() {
   const router = useRouter();
   const [tab, setTab] = useState<AdminTab>("ads");
@@ -56,9 +74,17 @@ export default function AdminPanelScreen() {
   const [editingAdId, setEditingAdId] = useState<string | null>(null);
   const [adTitle, setAdTitle] = useState("");
   const [adSubtitle, setAdSubtitle] = useState("");
+  const [adFullDescription, setAdFullDescription] = useState("");
+  const [adAdvertiserName, setAdAdvertiserName] = useState("");
+  const [adPromoCode, setAdPromoCode] = useState("");
+  const [adContactPhone, setAdContactPhone] = useState("");
   const [adCta, setAdCta] = useState("");
   const [adTargetUrl, setAdTargetUrl] = useState("");
-  const [adImageUrl, setAdImageUrl] = useState("");
+  const [adBannerDraftUrl, setAdBannerDraftUrl] = useState("");
+  const [adBanners, setAdBanners] = useState<string[]>([]);
+  const [adFlashMediaUrl, setAdFlashMediaUrl] = useState("");
+  const [adFlashStyle, setAdFlashStyle] = useState<AdFlashStyle>("pulse");
+  const [adOpenMode, setAdOpenMode] = useState<AdOpenMode>("landing");
   const [adBadge, setAdBadge] = useState("إعلان");
   const [adAccent, setAdAccent] = useState<string>(AD_ACCENT_COLORS[0].value);
   const [adPlacement, setAdPlacement] = useState<"top" | "bottom">("top");
@@ -103,9 +129,17 @@ export default function AdminPanelScreen() {
     setEditingAdId(null);
     setAdTitle("");
     setAdSubtitle("");
-    setAdCta("افتح العرض");
+    setAdFullDescription("");
+    setAdAdvertiserName("");
+    setAdPromoCode("");
+    setAdContactPhone("");
+    setAdCta("عرض الإعلان");
     setAdTargetUrl("");
-    setAdImageUrl("");
+    setAdBannerDraftUrl("");
+    setAdBanners([]);
+    setAdFlashMediaUrl("");
+    setAdFlashStyle("pulse");
+    setAdOpenMode("landing");
     setAdBadge("إعلان");
     setAdAccent(AD_ACCENT_COLORS[0].value);
     setAdPlacement("top");
@@ -116,13 +150,70 @@ export default function AdminPanelScreen() {
     setEditingAdId(ad.id);
     setAdTitle(ad.title);
     setAdSubtitle(ad.subtitle);
+    setAdFullDescription(ad.fullDescription || "");
+    setAdAdvertiserName(ad.advertiserName || "");
+    setAdPromoCode(ad.promoCode || "");
+    setAdContactPhone(ad.contactPhone || "");
     setAdCta(ad.ctaText);
     setAdTargetUrl(ad.targetUrl);
-    setAdImageUrl(ad.imageUrl);
+    setAdBannerDraftUrl("");
+    const existingBanners = Array.from(
+      new Set([...(ad.banners || []), ...(ad.imageUrl ? [ad.imageUrl] : [])].filter(Boolean)),
+    );
+    setAdBanners(existingBanners);
+    setAdFlashMediaUrl(ad.flashMediaUrl || "");
+    setAdFlashStyle(ad.flashStyle || "pulse");
+    setAdOpenMode(ad.openMode || "landing");
     setAdBadge(ad.badgeText);
     setAdAccent(ad.accentColor);
     setAdPlacement(ad.placement);
     setAdModalOpen(true);
+  };
+
+  const addBannerUrlToDraft = () => {
+    const clean = adBannerDraftUrl.trim();
+    if (!clean) return;
+    if (!/^https?:\/\//i.test(clean)) {
+      Alert.alert("تنبيه", "أدخل رابط صورة صحيح يبدأ بـ https:// أو http://");
+      return;
+    }
+    setAdBanners((prev) => Array.from(new Set([...prev, clean])).slice(0, 10));
+    setAdBannerDraftUrl("");
+  };
+
+  const pickBannerImagesFromPhone = async () => {
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: ["image/*"],
+        multiple: true,
+        copyToCacheDirectory: true,
+      });
+      if (res.canceled || !res.assets?.length) return;
+      const stored: string[] = [];
+      for (const asset of res.assets.slice(0, 6)) {
+        const uri = await copyPickedMediaToAdStore(asset.uri, asset.name);
+        stored.push(uri);
+      }
+      setAdBanners((prev) => Array.from(new Set([...prev, ...stored])).slice(0, 10));
+    } catch {
+      Alert.alert("تنبيه", "تعذّر قراءة الصورة المختارة من الجهاز.");
+    }
+  };
+
+  const pickFlashMediaFromPhone = async () => {
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: ["video/*", "image/gif", "image/webp", "image/*"],
+        multiple: false,
+        copyToCacheDirectory: true,
+      });
+      if (res.canceled || !res.assets?.[0]) return;
+      const asset = res.assets[0];
+      const stored = await copyPickedMediaToAdStore(asset.uri, asset.name);
+      setAdFlashMediaUrl(stored);
+    } catch {
+      Alert.alert("تنبيه", "تعذّر قراءة ملف الفلاش أو الفيديو من الجهاز.");
+    }
   };
 
   const saveAdModal = async () => {
@@ -131,14 +222,27 @@ export default function AdminPanelScreen() {
       Alert.alert("تنبيه", "أدخل عنوان الإعلان أولًا.");
       return;
     }
+    const pendingBanner = adBannerDraftUrl.trim();
+    const combinedBanners = pendingBanner && /^https?:\/\//i.test(pendingBanner)
+      ? Array.from(new Set([...adBanners, pendingBanner])).slice(0, 10)
+      : adBanners;
+
     const existing = draft.ads.find((a) => a.id === editingAdId);
     const nextAd: AdBannerItem = {
       id: editingAdId || `ad-${Date.now().toString(36)}`,
       title,
       subtitle: adSubtitle.trim(),
-      ctaText: adCta.trim() || "تفاصيل",
+      fullDescription: adFullDescription.trim(),
+      advertiserName: adAdvertiserName.trim(),
+      promoCode: adPromoCode.trim(),
+      contactPhone: adContactPhone.trim(),
+      ctaText: adCta.trim() || "عرض الإعلان",
       targetUrl: adTargetUrl.trim(),
-      imageUrl: adImageUrl.trim(),
+      imageUrl: combinedBanners[0] || "",
+      banners: combinedBanners,
+      flashMediaUrl: adFlashMediaUrl.trim(),
+      flashStyle: adFlashStyle,
+      openMode: adOpenMode,
       badgeText: adBadge.trim() || "إعلان",
       accentColor: adAccent,
       placement: adPlacement,
@@ -332,9 +436,18 @@ export default function AdminPanelScreen() {
                 <View style={s.metaRow}>
                   <Text style={s.metaChip}>{ad.placement === "top" ? "أعلى الواجهة" : "أسفل الواجهة"}</Text>
                   <Text style={s.metaChip}>{ad.clicks} نقرة</Text>
+                  {!!ad.banners?.length && <Text style={s.metaChip}>{ad.banners.length} بانر</Text>}
+                  {!!ad.flashMediaUrl && <Text style={s.metaChip}>فلاش/فيديو ✓</Text>}
                   {!!ad.targetUrl && <Text style={s.metaChip} numberOfLines={1}>{ad.targetUrl}</Text>}
                 </View>
                 <View style={s.actionRow}>
+                  <Pressable
+                    onPress={() => router.push({ pathname: "/ad-view", params: { id: ad.id } } as never)}
+                    style={s.previewBtn}
+                  >
+                    <MaterialCommunityIcons name="eye-outline" size={15} color={C.ink} />
+                    <Text style={s.previewBtnText}>معاينة</Text>
+                  </Pressable>
                   <Pressable onPress={() => openEditAd(ad)} style={s.editBtn}>
                     <MaterialCommunityIcons name="pencil-outline" size={15} color={C.greenDark} />
                     <Text style={s.editBtnText}>تعديل</Text>
@@ -508,21 +621,32 @@ export default function AdminPanelScreen() {
       {/* Ad Banner Editor Modal */}
       <Modal visible={adModalOpen} transparent animationType="slide" onRequestClose={() => setAdModalOpen(false)}>
         <View style={s.modalBackdrop}>
-          <ScrollView contentContainerStyle={s.modalScroll}>
+          <ScrollView contentContainerStyle={s.modalScroll} keyboardShouldPersistTaps="handled">
             <View style={s.modalCard}>
-              <Text style={s.modalTitle}>{editingAdId ? "تعديل الإعلان" : "إضافة إعلان جديد"}</Text>
+              <Text style={s.modalTitle}>{editingAdId ? "تعديل الإعلان والصفحة الخلفية" : "إضافة إعلان جديد"}</Text>
+
+              <Text style={s.sectionHeaderLabel}>1. بيانات الشريط الإعلاني بالواجهة</Text>
               <Text style={s.label}>عنوان الإعلان *</Text>
               <TextInput value={adTitle} onChangeText={setAdTitle} placeholder="مثال: خصم 50% على..." style={s.input} textAlign="right" />
               <Text style={s.label}>الوصف القصير</Text>
               <TextInput value={adSubtitle} onChangeText={setAdSubtitle} placeholder="سطر تعريفي سريع..." style={s.input} textAlign="right" />
-              <Text style={s.label}>نص الزر</Text>
-              <TextInput value={adCta} onChangeText={setAdCta} placeholder="اشترك الآن / تواصل" style={s.input} textAlign="right" />
-              <Text style={s.label}>رابط التوجيه عند الضغط (https://...)</Text>
-              <TextInput value={adTargetUrl} onChangeText={setAdTargetUrl} placeholder="https://..." autoCapitalize="none" style={s.input} textAlign="left" />
-              <Text style={s.label}>رابط صورة البانر (اختياري)</Text>
-              <TextInput value={adImageUrl} onChangeText={setAdImageUrl} placeholder="https://..." autoCapitalize="none" style={s.input} textAlign="left" />
               <Text style={s.label}>الشارة</Text>
               <TextInput value={adBadge} onChangeText={setAdBadge} placeholder="إعلان" style={s.input} textAlign="right" />
+              <Text style={s.label}>نص الزر</Text>
+              <TextInput value={adCta} onChangeText={setAdCta} placeholder="عرض الإعلان / اشترك الآن" style={s.input} textAlign="right" />
+
+              <Text style={s.label}>تأثير الفلاش والحركة</Text>
+              <View style={s.chipRow}>
+                {AD_FLASH_STYLES.map((st) => (
+                  <Pressable
+                    key={st.value}
+                    onPress={() => setAdFlashStyle(st.value)}
+                    style={[s.choiceChip, adFlashStyle === st.value && s.choiceChipActive]}
+                  >
+                    <Text style={[s.choiceText, adFlashStyle === st.value && s.choiceTextActive]}>{st.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
 
               <Text style={s.label}>الموقع</Text>
               <View style={s.chipRow}>
@@ -540,7 +664,7 @@ export default function AdminPanelScreen() {
                 ))}
               </View>
 
-              <Text style={s.label}>لون البانر</Text>
+              <Text style={s.label}>لون الإعلان</Text>
               <View style={s.chipRow}>
                 {AD_ACCENT_COLORS.map((col) => (
                   <Pressable
@@ -554,6 +678,102 @@ export default function AdminPanelScreen() {
                   />
                 ))}
               </View>
+
+              <View style={s.sectionDivider} />
+              <Text style={s.sectionHeaderLabel}>2. الصفحة الخلفية للإعلان (البنرات والفلاش)</Text>
+
+              <Text style={s.label}>سلوك الضغط على الإعلان</Text>
+              <View style={s.chipRow}>
+                {[
+                  { id: "landing", label: "فتح الصفحة الخلفية للإعلان" },
+                  { id: "direct", label: "فتح الرابط مباشرة" },
+                ].map((mode) => (
+                  <Pressable
+                    key={mode.id}
+                    onPress={() => setAdOpenMode(mode.id as AdOpenMode)}
+                    style={[s.choiceChip, adOpenMode === mode.id && s.choiceChipActive]}
+                  >
+                    <Text style={[s.choiceText, adOpenMode === mode.id && s.choiceTextActive]}>{mode.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+
+              <Text style={s.label}>النص الكامل للإعلان (يظهر بالصفحة الخلفية)</Text>
+              <TextInput
+                value={adFullDescription}
+                onChangeText={setAdFullDescription}
+                placeholder="اكتب كل تفاصيل الإعلان والعروض والمميزات هنا..."
+                multiline
+                numberOfLines={4}
+                style={[s.input, s.multilineInput]}
+                textAlign="right"
+                textAlignVertical="top"
+              />
+
+              <Text style={s.label}>صور البنرات الإعلانية ({adBanners.length})</Text>
+              <View style={s.inlineInputRow}>
+                <Pressable onPress={addBannerUrlToDraft} style={s.inlineAddBtn}>
+                  <Text style={s.inlineAddBtnText}>+ إضافة</Text>
+                </Pressable>
+                <TextInput
+                  value={adBannerDraftUrl}
+                  onChangeText={setAdBannerDraftUrl}
+                  placeholder="https://.../banner.jpg"
+                  autoCapitalize="none"
+                  style={[s.input, { flex: 1 }]}
+                  textAlign="left"
+                />
+              </View>
+              <Pressable onPress={() => void pickBannerImagesFromPhone()} style={s.pickMediaBtn}>
+                <MaterialCommunityIcons name="image-multiple-outline" size={16} color={C.greenDark} />
+                <Text style={s.pickMediaBtnText}>اختيار صور بنرات من الجهاز</Text>
+              </Pressable>
+
+              {adBanners.length > 0 && (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.bannerThumbsRow}>
+                  {adBanners.map((uri, idx) => (
+                    <View key={`${uri}-${idx}`} style={s.bannerThumbBox}>
+                      <Image source={{ uri }} style={s.bannerThumb} contentFit="cover" />
+                      <Pressable
+                        onPress={() => setAdBanners((prev) => prev.filter((_, i) => i !== idx))}
+                        style={s.bannerThumbDel}
+                      >
+                        <MaterialCommunityIcons name="close" size={12} color={C.white} />
+                      </Pressable>
+                    </View>
+                  ))}
+                </ScrollView>
+              )}
+
+              <Text style={s.label}>فلاش / فيديو دعائي أو GIF (اختياري)</Text>
+              <TextInput
+                value={adFlashMediaUrl}
+                onChangeText={setAdFlashMediaUrl}
+                placeholder="https://.../promo.mp4 أو .gif"
+                autoCapitalize="none"
+                style={s.input}
+                textAlign="left"
+              />
+              <View style={s.inlineInputRow}>
+                <Pressable onPress={() => void pickFlashMediaFromPhone()} style={[s.pickMediaBtn, { flex: 1 }]}>
+                  <MaterialCommunityIcons name="movie-open-play-outline" size={16} color={C.greenDark} />
+                  <Text style={s.pickMediaBtnText}>اختيار فيديو / GIF من الجهاز</Text>
+                </Pressable>
+                {!!adFlashMediaUrl && (
+                  <Pressable onPress={() => setAdFlashMediaUrl("")} style={s.clearMediaBtn}>
+                    <Text style={s.delBtnText}>مسح</Text>
+                  </Pressable>
+                )}
+              </View>
+
+              <Text style={s.label}>اسم المعلن / المتجر (اختياري)</Text>
+              <TextInput value={adAdvertiserName} onChangeText={setAdAdvertiserName} placeholder="اسم الشركة أو المعلن" style={s.input} textAlign="right" />
+              <Text style={s.label}>كود الخصم (اختياري)</Text>
+              <TextInput value={adPromoCode} onChangeText={setAdPromoCode} placeholder="مثال: AWWAD20" style={s.input} textAlign="left" />
+              <Text style={s.label}>رقم واتساب / اتصال للتواصل (اختياري)</Text>
+              <TextInput value={adContactPhone} onChangeText={setAdContactPhone} placeholder="+9665..." keyboardType="phone-pad" style={s.input} textAlign="left" />
+              <Text style={s.label}>رابط الموقع أو العرض (https://...)</Text>
+              <TextInput value={adTargetUrl} onChangeText={setAdTargetUrl} placeholder="https://..." autoCapitalize="none" style={s.input} textAlign="left" />
 
               <View style={s.modalActions}>
                 <Pressable onPress={() => setAdModalOpen(false)} style={s.cancelModalBtn}>
@@ -642,6 +862,8 @@ const s = StyleSheet.create({
   metaChip: { backgroundColor: "#EEF4F0", color: C.greenDark, fontSize: 10, fontWeight: "700", paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, maxWidth: 210 },
 
   actionRow: { flexDirection: "row-reverse", gap: 8, marginTop: 2 },
+  previewBtn: { flex: 1, flexDirection: "row-reverse", alignItems: "center", justifyContent: "center", gap: 5, backgroundColor: "#EEF3F1", borderRadius: 10, paddingVertical: 8 },
+  previewBtnText: { color: C.ink, fontSize: 12, fontWeight: "800" },
   editBtn: { flex: 1, flexDirection: "row-reverse", alignItems: "center", justifyContent: "center", gap: 5, backgroundColor: C.mint, borderRadius: 10, paddingVertical: 8 },
   editBtnText: { color: C.greenDark, fontSize: 12, fontWeight: "800" },
   delBtn: { flex: 1, flexDirection: "row-reverse", alignItems: "center", justifyContent: "center", gap: 5, backgroundColor: C.dangerBg, borderRadius: 10, paddingVertical: 8 },
@@ -649,7 +871,20 @@ const s = StyleSheet.create({
   delBtnText: { color: C.danger, fontSize: 12, fontWeight: "800" },
 
   label: { color: C.ink, fontSize: 11, fontWeight: "700", textAlign: "right", marginTop: 2 },
+  sectionHeaderLabel: { color: C.greenDark, fontSize: 12, fontWeight: "800", textAlign: "right", marginTop: 4 },
+  sectionDivider: { height: 1, backgroundColor: C.line, marginVertical: 8 },
   input: { borderWidth: 1, borderColor: "#CEDAD3", borderRadius: 11, paddingHorizontal: 11, paddingVertical: 8, fontSize: 13, color: C.ink, backgroundColor: "#FAFBFB" },
+  multilineInput: { minHeight: 84, paddingTop: 10 },
+  inlineInputRow: { flexDirection: "row-reverse", alignItems: "center", gap: 7 },
+  inlineAddBtn: { backgroundColor: C.green, borderRadius: 11, paddingHorizontal: 12, paddingVertical: 10, alignItems: "center", justifyContent: "center" },
+  inlineAddBtnText: { color: C.white, fontSize: 12, fontWeight: "800" },
+  pickMediaBtn: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "center", gap: 6, backgroundColor: C.mint, borderRadius: 11, paddingVertical: 9, borderWidth: 1, borderColor: "#BFE0D0" },
+  pickMediaBtnText: { color: C.greenDark, fontSize: 12, fontWeight: "800" },
+  clearMediaBtn: { backgroundColor: C.dangerBg, borderRadius: 11, paddingHorizontal: 12, paddingVertical: 9, alignItems: "center", justifyContent: "center" },
+  bannerThumbsRow: { flexDirection: "row-reverse", gap: 8, paddingVertical: 4 },
+  bannerThumbBox: { width: 72, height: 54, borderRadius: 10, overflow: "hidden", borderWidth: 1, borderColor: C.line },
+  bannerThumb: { width: "100%", height: "100%" },
+  bannerThumbDel: { position: "absolute", top: 3, right: 3, width: 18, height: 18, borderRadius: 9, backgroundColor: "rgba(180,35,24,0.9)", alignItems: "center", justifyContent: "center" },
   toggleRow: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between", paddingVertical: 4, borderBottomWidth: 0.5, borderBottomColor: C.line },
   toggleLabel: { color: C.ink, fontSize: 12, fontWeight: "700" },
 

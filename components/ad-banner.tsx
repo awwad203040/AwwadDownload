@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { Animated, Easing, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { Image } from "expo-image";
+import { useRouter } from "expo-router";
 import type { AdBannerItem } from "@/shared/app-control";
 
 type Props = {
@@ -11,11 +12,13 @@ type Props = {
 };
 
 export function AdBanner({ ads, placement, onPressAd }: Props) {
+  const router = useRouter();
   const activeAds = useMemo(
     () => ads.filter((ad) => ad.isActive && ad.placement === placement),
     [ads, placement],
   );
   const [index, setIndex] = useState(0);
+  const [flashAnim] = useState(() => new Animated.Value(0));
 
   useEffect(() => {
     if (activeAds.length <= 1) return;
@@ -25,15 +28,59 @@ export function AdBanner({ ads, placement, onPressAd }: Props) {
     return () => clearInterval(timer);
   }, [activeAds.length]);
 
-  if (activeAds.length === 0) return null;
+  const current = activeAds.length > 0 ? (activeAds[index % activeAds.length] ?? activeAds[0]) : undefined;
 
-  const current = activeAds[index % activeAds.length] ?? activeAds[0];
+  useEffect(() => {
+    if (!current || current.flashStyle === "none") {
+      flashAnim.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(flashAnim, {
+          toValue: 1,
+          duration: current.flashStyle === "ticker" ? 900 : 1200,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(flashAnim, {
+          toValue: 0,
+          duration: current.flashStyle === "ticker" ? 900 : 1200,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [current, flashAnim]);
+
+  if (!current) return null;
+
+  const hasBackPageContent =
+    current.openMode !== "direct" ||
+    !!current.fullDescription ||
+    (current.banners && current.banners.length > 0) ||
+    !!current.flashMediaUrl;
+
   const handlePress = () => {
     onPressAd?.(current);
-    if (current.targetUrl) {
+    if (current.openMode === "direct" && current.targetUrl) {
       void Linking.openURL(current.targetUrl).catch(() => undefined);
+      return;
     }
+    router.push({ pathname: "/ad-view", params: { id: current.id } } as never);
   };
+
+  const thumbUri = current.imageUrl || current.banners?.[0] || "";
+  const glowOpacity = flashAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: current.flashStyle === "neon" ? [0.15, 0.5] : [0.08, 0.28],
+  });
+  const sweepTranslate = flashAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-140, 260],
+  });
 
   return (
     <View style={s.wrap}>
@@ -42,18 +89,33 @@ export function AdBanner({ ads, placement, onPressAd }: Props) {
         style={({ pressed }) => [
           s.card,
           { backgroundColor: current.accentColor || "#0F5C4E" },
+          current.flashStyle === "neon" && s.neonBorder,
           pressed && s.pressed,
         ]}
       >
-        <View style={s.glow} />
+        <Animated.View style={[s.glow, { opacity: glowOpacity }]} />
+        {current.flashStyle !== "none" && (
+          <Animated.View
+            pointerEvents="none"
+            style={[s.flashSweep, { transform: [{ translateX: sweepTranslate }, { rotate: "18deg" }] }]}
+          />
+        )}
         <View style={s.row}>
           <View style={s.ctaPill}>
             <MaterialCommunityIcons
-              name={current.targetUrl ? "open-in-new" : "bullhorn-outline"}
+              name={
+                current.openMode === "direct" && current.targetUrl
+                  ? "open-in-new"
+                  : current.flashMediaUrl
+                    ? "play-circle-outline"
+                    : hasBackPageContent
+                      ? "lightning-bolt"
+                      : "bullhorn-outline"
+              }
               size={13}
               color="#0F463B"
             />
-            <Text style={s.ctaText} numberOfLines={1}>{current.ctaText || "تفاصيل"}</Text>
+            <Text style={s.ctaText} numberOfLines={1}>{current.ctaText || "عرض الإعلان"}</Text>
           </View>
 
           <View style={s.copy}>
@@ -68,11 +130,15 @@ export function AdBanner({ ads, placement, onPressAd }: Props) {
             )}
           </View>
 
-          {current.imageUrl ? (
-            <Image source={{ uri: current.imageUrl }} style={s.thumb} contentFit="cover" />
+          {thumbUri ? (
+            <Image source={{ uri: thumbUri }} style={s.thumb} contentFit="cover" />
           ) : (
             <View style={s.iconBox}>
-              <MaterialCommunityIcons name="bullhorn-variant-outline" size={20} color="#FFFFFF" />
+              <MaterialCommunityIcons
+                name={current.flashStyle === "none" ? "bullhorn-variant-outline" : "flash"}
+                size={20}
+                color="#FFFFFF"
+              />
             </View>
           )}
         </View>
@@ -107,15 +173,27 @@ const s = StyleSheet.create({
     shadowOffset: { width: 0, height: 3 },
     elevation: 2,
   },
+  neonBorder: {
+    borderWidth: 1.5,
+    borderColor: "#FEF08A88",
+  },
   pressed: { opacity: 0.9, transform: [{ scale: 0.99 }] },
   glow: {
     position: "absolute",
     width: 110,
     height: 110,
     borderRadius: 60,
-    backgroundColor: "#FFFFFF14",
+    backgroundColor: "#FFFFFF33",
     top: -55,
     left: -25,
+  },
+  flashSweep: {
+    position: "absolute",
+    width: 34,
+    height: 140,
+    top: -35,
+    left: 0,
+    backgroundColor: "#FFFFFF1F",
   },
   row: { flexDirection: "row-reverse", alignItems: "center", gap: 10 },
   iconBox: {

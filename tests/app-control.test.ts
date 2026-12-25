@@ -3,6 +3,7 @@ import {
   DEFAULT_APP_CONTROL_CONFIG,
   normalizeAppControlConfig,
   sanitizeAdBanner,
+  sanitizeAdMediaUri,
   sanitizeCustomShortcut,
   sanitizeHttpUrl,
 } from "../shared/app-control";
@@ -16,7 +17,16 @@ describe("shared/app-control sanitizers", () => {
     expect(sanitizeHttpUrl("not a url")).toBe("");
   });
 
-  it("sanitizes ad banners and ignores invalid/empty items", () => {
+  it("allows safe sandboxed ad media URIs while rejecting unsafe file paths", () => {
+    expect(sanitizeAdMediaUri("https://cdn.example.com/banner.gif")).toBe("https://cdn.example.com/banner.gif");
+    expect(sanitizeAdMediaUri("file:///data/user/0/app/files/ad-media/banner1.jpg")).toBe(
+      "file:///data/user/0/app/files/ad-media/banner1.jpg",
+    );
+    expect(sanitizeAdMediaUri("file:///etc/passwd")).toBe("");
+    expect(sanitizeAdMediaUri("file:///data/ad-media/../etc/passwd")).toBe("");
+  });
+
+  it("sanitizes ad banners including back-page banners and flash fields", () => {
     expect(sanitizeAdBanner({ title: "" })).toBeNull();
     const ad = sanitizeAdBanner({
       id: "ad-1",
@@ -25,6 +35,19 @@ describe("shared/app-control sanitizers", () => {
       ctaText: "اشترك",
       targetUrl: "https://example.com",
       imageUrl: "javascript:bad",
+      banners: [
+        "https://example.com/b1.jpg",
+        "javascript:bad",
+        "https://example.com/b2.png",
+        "https://example.com/b1.jpg",
+      ],
+      flashMediaUrl: "https://example.com/promo.mp4",
+      flashStyle: "neon",
+      fullDescription: "تفاصيل العرض الكاملة",
+      promoCode: "AWWAD20",
+      advertiserName: "متجر النخبة",
+      contactPhone: "+966 55-123-4567",
+      openMode: "landing",
       accentColor: "#1E3A8A",
       placement: "bottom",
       clicks: 7,
@@ -35,7 +58,15 @@ describe("shared/app-control sanitizers", () => {
       subtitle: "خصم على الاشتراك",
       ctaText: "اشترك",
       targetUrl: "https://example.com/",
-      imageUrl: "",
+      imageUrl: "https://example.com/b1.jpg",
+      banners: ["https://example.com/b1.jpg", "https://example.com/b2.png"],
+      flashMediaUrl: "https://example.com/promo.mp4",
+      flashStyle: "neon",
+      fullDescription: "تفاصيل العرض الكاملة",
+      promoCode: "AWWAD20",
+      advertiserName: "متجر النخبة",
+      contactPhone: "+966 55-123-4567",
+      openMode: "landing",
       badgeText: "إعلان",
       accentColor: "#1E3A8A",
       placement: "bottom",

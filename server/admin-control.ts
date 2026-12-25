@@ -222,23 +222,38 @@ const ADMIN_WEB_HTML = `<!doctype html>
       <button onclick="saveAll()">حفظ ونشر كل التعديلات</button>
     </div>
     <div class="card">
-      <h2>إدارة البانرات الإعلانية</h2>
+      <h2>إدارة البانرات الإعلانية والصفحة الخلفية</h2>
       <label>عنوان الإعلان</label><input id="adTitle" placeholder="مثال: خصم 50% على متجر..." />
-      <label>الوصف القصير</label><input id="adSub" placeholder="تفاصيل الإعلان المختصرة" />
-      <label>نص الزر</label><input id="adCta" placeholder="تواصل معنا / افتح العرض" />
+      <label>الوصف القصير (في الشريط العلوي)</label><input id="adSub" placeholder="تفاصيل الإعلان المختصرة" />
+      <label>النص الكامل للإعلان (في الصفحة الخلفية)</label><textarea id="adFullDesc" rows="3" placeholder="تفاصيل العرض والمميزات والشروط..."></textarea>
+      <label>اسم المعلن (اختياري)</label><input id="adAdv" placeholder="اسم الشركة أو المتجر" />
+      <label>كود الخصم (اختياري)</label><input id="adCode" placeholder="AWWAD20" />
+      <label>رقم التواصل / واتساب (اختياري)</label><input id="adPhone" placeholder="+9665..." />
+      <label>نص الزر</label><input id="adCta" placeholder="عرض الإعلان / افتح العرض" />
       <label>رابط الإعلان</label><input id="adUrl" placeholder="https://..." />
-      <label>رابط صورة البانر (اختياري)</label><input id="adImg" placeholder="https://..." />
-      <div class="row">
-        <select id="adColor" style="max-width:180px">
+      <label>روابط صور البنرات (سطر لكل رابط)</label><textarea id="adBanners" rows="2" placeholder="https://.../banner1.jpg&#10;https://.../banner2.jpg"></textarea>
+      <label>رابط الفلاش / الفيديو الدعائي أو GIF (اختياري)</label><input id="adFlash" placeholder="https://.../promo.mp4 أو .gif" />
+      <div class="row" style="margin-top:8px">
+        <select id="adColor" style="max-width:160px">
           <option value="#0F5C4E">أخضر داكن</option>
           <option value="#1E3A8A">كحلي</option>
           <option value="#6D28D9">بنفسجي</option>
           <option value="#B45309">ذهبي</option>
           <option value="#991B1B">أحمر</option>
         </select>
-        <select id="adPlace" style="max-width:160px">
+        <select id="adPlace" style="max-width:150px">
           <option value="top">أعلى الواجهة</option>
           <option value="bottom">أسفل الواجهة</option>
+        </select>
+        <select id="adFlashStyle" style="max-width:160px">
+          <option value="pulse">فلاش نبضي</option>
+          <option value="neon">نيون متوهج</option>
+          <option value="ticker">شريط متحرك</option>
+          <option value="none">ثابت</option>
+        </select>
+        <select id="adOpenMode" style="max-width:190px">
+          <option value="landing">فتح الصفحة الخلفية للإعلان</option>
+          <option value="direct">فتح الرابط مباشرة</option>
         </select>
       </div>
       <button onclick="addAd()">إضافة الإعلان ونشره</button>
@@ -298,24 +313,32 @@ async function saveAll() {
 async function addAd() {
   const title = document.getElementById("adTitle").value.trim();
   if (!title) return alert("اكتب عنوان الإعلان");
+  const banners = document.getElementById("adBanners").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   state.ads = state.ads || [];
   state.ads.unshift({
     id: "ad-" + Date.now(),
     title,
     subtitle: document.getElementById("adSub").value.trim(),
-    ctaText: document.getElementById("adCta").value.trim() || "فتح",
+    fullDescription: document.getElementById("adFullDesc").value.trim(),
+    advertiserName: document.getElementById("adAdv").value.trim(),
+    promoCode: document.getElementById("adCode").value.trim(),
+    contactPhone: document.getElementById("adPhone").value.trim(),
+    ctaText: document.getElementById("adCta").value.trim() || "عرض الإعلان",
     targetUrl: document.getElementById("adUrl").value.trim(),
-    imageUrl: document.getElementById("adImg").value.trim(),
+    imageUrl: banners[0] || "",
+    banners,
+    flashMediaUrl: document.getElementById("adFlash").value.trim(),
+    flashStyle: document.getElementById("adFlashStyle").value,
+    openMode: document.getElementById("adOpenMode").value,
     badgeText: "إعلان",
     accentColor: document.getElementById("adColor").value,
     placement: document.getElementById("adPlace").value,
     isActive: true,
     clicks: 0
   });
-  document.getElementById("adTitle").value = "";
-  document.getElementById("adSub").value = "";
-  document.getElementById("adUrl").value = "";
-  document.getElementById("adImg").value = "";
+  ["adTitle","adSub","adFullDesc","adAdv","adCode","adPhone","adUrl","adBanners","adFlash"].forEach(id => {
+    document.getElementById(id).value = "";
+  });
   await saveAll();
 }
 async function toggleAd(i) { state.ads[i].isActive = !state.ads[i].isActive; await saveAll(); }

@@ -95,7 +95,7 @@ const config: ExpoConfig = {
     },
     predictiveBackGestureEnabled: false,
     package: env.androidPackage,
-    versionCode: Math.max(27, Number.parseInt(process.env.GITHUB_RUN_NUMBER ?? "27", 10) || 27),
+    versionCode: Math.max(28, Number.parseInt(process.env.GITHUB_RUN_NUMBER ?? "28", 10) || 28),
     permissions: ["POST_NOTIFICATIONS"],
     intentFilters: [
       {

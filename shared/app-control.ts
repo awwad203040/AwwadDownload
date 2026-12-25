@@ -1,5 +1,8 @@
 export type SupportedPlatformKey = "YouTube" | "TikTok" | "Instagram" | "Facebook" | "X";
 
+export type AdFlashStyle = "pulse" | "neon" | "ticker" | "none";
+export type AdOpenMode = "landing" | "direct";
+
 export type AdBannerItem = {
   id: string;
   title: string;
@@ -12,6 +15,14 @@ export type AdBannerItem = {
   placement: "top" | "bottom";
   isActive: boolean;
   clicks: number;
+  fullDescription: string;
+  banners: string[];
+  flashMediaUrl: string;
+  flashStyle: AdFlashStyle;
+  promoCode: string;
+  advertiserName: string;
+  contactPhone: string;
+  openMode: AdOpenMode;
 };
 
 export type CustomShortcutItem = {
@@ -49,6 +60,13 @@ export const AD_ACCENT_COLORS = [
   { label: "أحمر", value: "#991B1B" },
 ] as const;
 
+export const AD_FLASH_STYLES: { label: string; value: AdFlashStyle }[] = [
+  { label: "فلاش نبضي", value: "pulse" },
+  { label: "نيون متوهج", value: "neon" },
+  { label: "شريط متحرك", value: "ticker" },
+  { label: "ثابت", value: "none" },
+];
+
 export const DEFAULT_APP_CONTROL_CONFIG: AppControlConfig = {
   brandName: "عواد تحميل",
   brandCaption: "تحميل مباشر من جميع المنصات",
@@ -72,8 +90,8 @@ export const DEFAULT_APP_CONTROL_CONFIG: AppControlConfig = {
     {
       id: "ad-default-promo",
       title: "أعلن هنا في واجهة عواد تحميل",
-      subtitle: "مساحة إعلانية مميزة للوصول إلى المستخدمين يوميًا",
-      ctaText: "تفاصيل الإعلان",
+      subtitle: "اضغط لعرض الصفحة الإعلانية الكاملة (فلاش وبنرات)",
+      ctaText: "عرض الإعلان",
       targetUrl: "",
       imageUrl: "",
       badgeText: "مساحة إعلانية",
@@ -81,6 +99,15 @@ export const DEFAULT_APP_CONTROL_CONFIG: AppControlConfig = {
       placement: "top",
       isActive: true,
       clicks: 0,
+      fullDescription:
+        "احجز مساحتك الإعلانية الآن داخل تطبيق عواد تحميل.\n\n• شريط إعلاني ثابت أو متحرك في أعلى الواجهة الرئيسية.\n• صفحة خلفية كاملة مخصصة للإعلان تدعم البنرات المتعددة، الفلاش والفيديو الدعائي، وكوبونات الخصم.\n• أزرار تواصل مباشرة (واتساب، اتصال، ورابط الموقع) عبر لوحة تحكم المسؤول.",
+      banners: [],
+      flashMediaUrl: "",
+      flashStyle: "pulse",
+      promoCode: "",
+      advertiserName: "إدارة تطبيق عواد تحميل",
+      contactPhone: "",
+      openMode: "landing",
     },
   ],
   customItems: [],
@@ -111,18 +138,55 @@ export function sanitizeHttpUrl(raw: unknown): string {
   }
 }
 
+export function sanitizeAdMediaUri(raw: unknown): string {
+  const httpUrl = sanitizeHttpUrl(raw);
+  if (httpUrl) return httpUrl;
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  // Allow only app-sandboxed media copied by the admin picker (never arbitrary system paths)
+  if (
+    trimmed.startsWith("file://") &&
+    trimmed.includes("/ad-media/") &&
+    !trimmed.includes("..") &&
+    trimmed.length <= 500
+  ) {
+    return trimmed;
+  }
+  return "";
+}
+
+function sanitizeFlashStyle(raw: unknown): AdFlashStyle {
+  if (raw === "pulse" || raw === "neon" || raw === "ticker" || raw === "none") return raw;
+  return "pulse";
+}
+
+function sanitizeOpenMode(raw: unknown): AdOpenMode {
+  return raw === "direct" ? "direct" : "landing";
+}
+
+function sanitizePhone(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw.replace(/[^0-9+\-\s()]/g, "").trim().slice(0, 32);
+}
+
 export function sanitizeAdBanner(raw: unknown, index = 0): AdBannerItem | null {
   if (!isRecord(raw)) return null;
   const title = asString(raw.title, "", 120);
   if (!title) return null;
   const id = asString(raw.id, `ad-${Date.now()}-${index}`, 64) || `ad-${index}`;
+  const rawBanners = Array.isArray(raw.banners) ? raw.banners : [];
+  const banners = Array.from(
+    new Set(rawBanners.map((b) => sanitizeAdMediaUri(b)).filter(Boolean)),
+  ).slice(0, 10);
+  const imageUrl = sanitizeAdMediaUri(raw.imageUrl) || banners[0] || "";
   return {
     id,
     title,
     subtitle: asString(raw.subtitle, "", 180),
-    ctaText: asString(raw.ctaText, "فتح", 40) || "فتح",
+    ctaText: asString(raw.ctaText, "عرض الإعلان", 40) || "عرض الإعلان",
     targetUrl: sanitizeHttpUrl(raw.targetUrl),
-    imageUrl: sanitizeHttpUrl(raw.imageUrl),
+    imageUrl,
     badgeText: asString(raw.badgeText, "إعلان", 32) || "إعلان",
     accentColor: /^#[0-9A-Fa-f]{6}$/.test(String(raw.accentColor || ""))
       ? String(raw.accentColor)
@@ -132,6 +196,14 @@ export function sanitizeAdBanner(raw: unknown, index = 0): AdBannerItem | null {
     clicks: typeof raw.clicks === "number" && Number.isFinite(raw.clicks) && raw.clicks >= 0
       ? Math.floor(raw.clicks)
       : 0,
+    fullDescription: asString(raw.fullDescription, "", 2000),
+    banners,
+    flashMediaUrl: sanitizeAdMediaUri(raw.flashMediaUrl),
+    flashStyle: sanitizeFlashStyle(raw.flashStyle),
+    promoCode: asString(raw.promoCode, "", 40),
+    advertiserName: asString(raw.advertiserName, "", 80),
+    contactPhone: sanitizePhone(raw.contactPhone),
+    openMode: sanitizeOpenMode(raw.openMode),
   };
 }
 
