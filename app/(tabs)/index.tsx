@@ -21,6 +21,7 @@ import {
   verifyAdminPin,
 } from "@/lib/app-control";
 import { currentBundleLabel } from "@/lib/app-update";
+import { isAdminEdition } from "@/lib/app-edition";
 import { addDownload, loadDownloadHistory, updateDownload, type DownloadRecord } from "@/lib/download-history";
 import { classifyDirectFileUrl, downloadDirectFile, type DirectDownloadHandle, type DirectFileInfo } from "@/lib/direct-file";
 import { saveVideoToGalleryIfRequested } from "@/lib/local-gallery";
@@ -531,30 +532,17 @@ export default function HomeScreen() {
     setProgress(0);
   };
 
-  const ownerTapCount = useRef(0);
-  const ownerTapResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const adminEdition = isAdminEdition();
 
   const openAdminPrompt = () => {
+    if (!adminEdition) return;
     setPinInput("");
     setPinError("");
     setAdminModalOpen(true);
   };
 
-  const handleSecretFooterTap = () => {
-    ownerTapCount.current += 1;
-    if (ownerTapResetTimer.current) clearTimeout(ownerTapResetTimer.current);
-    if (ownerTapCount.current >= 5) {
-      ownerTapCount.current = 0;
-      openAdminPrompt();
-      return;
-    }
-    ownerTapResetTimer.current = setTimeout(() => {
-      ownerTapCount.current = 0;
-    }, 2500);
-  };
-
   const submitAdminPin = async () => {
-    if (verifyingPin) return;
+    if (!adminEdition || verifyingPin) return;
     setVerifyingPin(true);
     setPinError("");
     try {
@@ -580,20 +568,40 @@ export default function HomeScreen() {
       <ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         {/* Compact Brand Header */}
         <View style={s.topline}>
-          <Pressable onLongPress={openAdminPrompt} delayLongPress={2000} style={s.brandBlock}>
+          <View style={s.brandBlock}>
             <Image source={require("@/assets/images/icon.png")} style={s.logo} contentFit="cover" />
             <View>
               <Text style={s.brandName}>{controlConfig.brandName}</Text>
               <Text style={s.brandCaption} numberOfLines={1}>{controlConfig.brandCaption}</Text>
             </View>
-          </Pressable>
+          </View>
           <View style={s.headerRight}>
             <View style={s.secureBadge}>
               <MaterialCommunityIcons name="cellphone-arrow-down" size={13} color={C.greenDark} />
               <Text style={s.secureText}>على الهاتف</Text>
             </View>
+            {adminEdition && (
+              <Pressable onPress={openAdminPrompt} hitSlop={8} style={({ pressed }) => [s.adminBtn, pressed && s.pressed]}>
+                <MaterialCommunityIcons name="shield-crown-outline" size={16} color={C.white} />
+                <Text style={s.adminBtnText}>الإدارة</Text>
+              </Pressable>
+            )}
           </View>
         </View>
+
+        {/* Dedicated Owner Control Card (Admin APK Edition Only) */}
+        {adminEdition && (
+          <Pressable onPress={openAdminPrompt} style={({ pressed }) => [s.adminBannerCard, pressed && s.pressed]}>
+            <View style={s.adminBannerCopy}>
+              <Text style={s.adminBannerTitle}>نسخة المسؤول الكاملة — إدارة البرنامج</Text>
+              <Text style={s.adminBannerSub}>اضغط لفتح لوحة التحكم: رفع بنرات المتاجر، الفلاش، الإعلانات، وتعديل الواجهة</Text>
+            </View>
+            <View style={s.adminBannerPill}>
+              <MaterialCommunityIcons name="shield-crown" size={16} color={C.greenDark} />
+              <Text style={s.adminBannerPillText}>لوحة التحكم</Text>
+            </View>
+          </Pressable>
+        )}
 
         {/* Top Announcement Strip (Controlled from Admin Panel) */}
         {controlConfig.noticeEnabled && !!controlConfig.noticeText && (
@@ -965,49 +973,49 @@ export default function HomeScreen() {
           </>
         )}
 
-        <Pressable onPress={handleSecretFooterTap}>
-          <Text style={s.footer}>
-            شارك من أي تطبيق واختر «Awwad Download»
-            {engineVersion ? ` · yt-dlp ${engineVersion}` : ""} · {currentBundleLabel(Updates)}
-          </Text>
-        </Pressable>
+        <Text style={s.footer}>
+          شارك من أي تطبيق واختر «Awwad Download»
+          {engineVersion ? ` · yt-dlp ${engineVersion}` : ""} · {currentBundleLabel(Updates)}
+        </Text>
       </ScrollView>
 
-      {/* Owner Access PIN Modal (hidden from regular users) */}
-      <Modal visible={adminModalOpen} transparent animationType="fade" onRequestClose={() => setAdminModalOpen(false)}>
-        <View style={s.modalBackdrop}>
-          <View style={s.modalCard}>
-            <View style={s.modalHeader}>
-              <MaterialCommunityIcons name="shield-lock-outline" size={22} color={C.greenDark} />
-              <Text style={s.modalTitle}>تحقق صاحب التطبيق</Text>
-            </View>
-            <Text style={s.modalDesc}>أدخل رمز الوصول الخاص بك للمتابعة.</Text>
-            <TextInput
-              value={pinInput}
-              onChangeText={(t) => {
-                setPinInput(t);
-                setPinError("");
-              }}
-              placeholder="رمز الدخول"
-              placeholderTextColor="#91A09D"
-              secureTextEntry
-              autoFocus
-              style={s.modalInput}
-              textAlign="center"
-              onSubmitEditing={() => void submitAdminPin()}
-            />
-            {!!pinError && <Text style={s.modalError}>{pinError}</Text>}
-            <View style={s.modalActions}>
-              <Pressable onPress={() => setAdminModalOpen(false)} style={s.modalCancelBtn}>
-                <Text style={s.modalCancelText}>إلغاء</Text>
-              </Pressable>
-              <Pressable disabled={verifyingPin} onPress={() => void submitAdminPin()} style={s.modalSubmitBtn}>
-                <Text style={s.modalSubmitText}>{verifyingPin ? "جارٍ التحقق…" : "دخول"}</Text>
-              </Pressable>
+      {/* Owner Access PIN Modal (Admin Edition Only) */}
+      {adminEdition && (
+        <Modal visible={adminModalOpen} transparent animationType="fade" onRequestClose={() => setAdminModalOpen(false)}>
+          <View style={s.modalBackdrop}>
+            <View style={s.modalCard}>
+              <View style={s.modalHeader}>
+                <MaterialCommunityIcons name="shield-crown" size={22} color={C.greenDark} />
+                <Text style={s.modalTitle}>دخول لوحة تحكم المسؤول</Text>
+              </View>
+              <Text style={s.modalDesc}>أدخل رمز الوصول الخاص بك لإدارة الإعلانات والبنرات والبرنامج بالكامل.</Text>
+              <TextInput
+                value={pinInput}
+                onChangeText={(t) => {
+                  setPinInput(t);
+                  setPinError("");
+                }}
+                placeholder="رمز الدخول"
+                placeholderTextColor="#91A09D"
+                secureTextEntry
+                autoFocus
+                style={s.modalInput}
+                textAlign="center"
+                onSubmitEditing={() => void submitAdminPin()}
+              />
+              {!!pinError && <Text style={s.modalError}>{pinError}</Text>}
+              <View style={s.modalActions}>
+                <Pressable onPress={() => setAdminModalOpen(false)} style={s.modalCancelBtn}>
+                  <Text style={s.modalCancelText}>إلغاء</Text>
+                </Pressable>
+                <Pressable disabled={verifyingPin} onPress={() => void submitAdminPin()} style={s.modalSubmitBtn}>
+                  <Text style={s.modalSubmitText}>{verifyingPin ? "جارٍ التحقق…" : "دخول"}</Text>
+                </Pressable>
+              </View>
             </View>
           </View>
-        </View>
-      </Modal>
+        </Modal>
+      )}
     </ScreenContainer>
   );
 }
@@ -1023,6 +1031,14 @@ const s = StyleSheet.create({
   headerRight: { flexDirection: "row-reverse", alignItems: "center", gap: 6 },
   secureBadge: { flexDirection: "row-reverse", alignItems: "center", gap: 4, paddingHorizontal: 8, paddingVertical: 5, backgroundColor: "#EAF4EE", borderRadius: 16 },
   secureText: { color: C.greenDark, fontSize: 10, fontWeight: "700" },
+  adminBtn: { flexDirection: "row-reverse", alignItems: "center", gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, backgroundColor: C.greenDark },
+  adminBtnText: { color: C.white, fontSize: 10, fontWeight: "800" },
+  adminBannerCard: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between", gap: 8, backgroundColor: "#0B3B32", borderRadius: 16, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: "#247A65" },
+  adminBannerCopy: { flex: 1, gap: 2 },
+  adminBannerTitle: { color: C.white, fontSize: 12, fontWeight: "800", textAlign: "right" },
+  adminBannerSub: { color: "#BCE8DA", fontSize: 10, lineHeight: 14, textAlign: "right" },
+  adminBannerPill: { flexDirection: "row-reverse", alignItems: "center", gap: 4, backgroundColor: "#FEF08A", borderRadius: 11, paddingHorizontal: 9, paddingVertical: 6 },
+  adminBannerPillText: { color: C.greenDark, fontSize: 11, fontWeight: "800" },
 
   noticeBanner: { flexDirection: "row-reverse", alignItems: "center", gap: 7, backgroundColor: "#FEF3C7", borderColor: "#FCD34D", borderWidth: 1, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 7 },
   noticeBannerText: { flex: 1, color: "#92400E", fontSize: 11, fontWeight: "700", textAlign: "right" },

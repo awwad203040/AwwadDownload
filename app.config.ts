@@ -6,7 +6,11 @@ import type { ExpoConfig } from "expo/config";
 // e.g., "my-app" created at 2024-01-15 10:30:45 -> "space.manus.my.app.t20240115103045"
 // Bundle ID can only contain letters, numbers, and dots
 // Android requires each dot-separated segment to start with a letter
-const rawBundleId = "space.manus.awadload.t267488805331524";
+const isAdminEdition = process.env.EXPO_PUBLIC_ADMIN_EDITION === "1";
+
+const rawBundleId = isAdminEdition
+  ? "space.manus.awadload.admin"
+  : "space.manus.awadload.t267488805331524";
 const bundleId =
   rawBundleId
     .replace(/[-_]/g, ".") // Replace hyphens/underscores with dots
@@ -24,11 +28,11 @@ const bundleId =
 // Extract timestamp from bundle ID and prefix with "manus" for deep link scheme
 // e.g., "space.manus.my.app.t20240115103045" -> "manus20240115103045"
 const timestamp = bundleId.split(".").pop()?.replace(/^t/, "") ?? "";
-const schemeFromBundleId = `manus${timestamp}`;
+const schemeFromBundleId = isAdminEdition ? "awwadadmin" : `manus${timestamp}`;
 
 const env = {
   // App branding - update these values directly (do not use env vars)
-  appName: "Awwad Download",
+  appName: isAdminEdition ? "Awwad Admin" : "Awwad Download",
   appSlug: "awadload",
   // S3 URL of the app logo - set this to the URL returned by generate_image when creating custom logo
   // Leave empty to use the default icon from assets/images/icon.png
@@ -57,6 +61,7 @@ const publicRuntime = {
     process.env.EXPO_PUBLIC_APP_ID ??
     "",
   apiBaseUrl: process.env.EXPO_PUBLIC_API_BASE_URL ?? "",
+  adminEdition: isAdminEdition,
 };
 
 const updatesBaseUrl = (
@@ -95,7 +100,7 @@ const config: ExpoConfig = {
     },
     predictiveBackGestureEnabled: false,
     package: env.androidPackage,
-    versionCode: Math.max(29, Number.parseInt(process.env.GITHUB_RUN_NUMBER ?? "29", 10) || 29),
+    versionCode: Math.max(30, Number.parseInt(process.env.GITHUB_RUN_NUMBER ?? "30", 10) || 30),
     permissions: ["POST_NOTIFICATIONS"],
     intentFilters: [
       {

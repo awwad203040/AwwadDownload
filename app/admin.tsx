@@ -15,6 +15,7 @@ import {
   subscribeAppControlConfig,
   uploadAdMediaFile,
 } from "@/lib/app-control";
+import { isAdminEdition } from "@/lib/app-edition";
 import {
   AD_ACCENT_COLORS,
   AD_FLASH_STYLES,
@@ -53,6 +54,7 @@ const SHORTCUT_ICONS = [
 
 export default function AdminPanelScreen() {
   const router = useRouter();
+  const adminEdition = isAdminEdition();
   const [tab, setTab] = useState<AdminTab>("ads");
   const [draft, setDraft] = useState<AppControlConfig>(getCachedAppControlConfig);
   const [saving, setSaving] = useState(false);
@@ -93,10 +95,16 @@ export default function AdminPanelScreen() {
   const [newPin, setNewPin] = useState("");
 
   useEffect(() => {
+    if (!adminEdition) {
+      router.replace("/" as never);
+      return;
+    }
     const unsub = subscribeAppControlConfig((cfg) => setDraft(cfg));
     void loadAppControlConfig();
     return unsub;
-  }, []);
+  }, [adminEdition, router]);
+
+  if (!adminEdition) return null;
 
   const persistConfig = async (next: AppControlConfig, message = "تم حفظ التغييرات") => {
     setSaving(true);

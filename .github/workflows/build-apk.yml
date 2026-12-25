@@ -11,10 +11,11 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build APK and publish Android OTA update
+    name: Build Users APK and publish Android OTA bundle
     runs-on: ubuntu-latest
     env:
       EXPO_PUBLIC_API_BASE_URL: ${{ vars.EXPO_PUBLIC_API_BASE_URL || 'https://awadload-4jtptf7c.manus.space' }}
+      EXPO_PUBLIC_ADMIN_EDITION: "0"
     steps:
       - name: Check out source
         uses: actions/checkout@v6
@@ -58,18 +59,16 @@ jobs:
           OTA_RELEASE_ASSET_DIR: release-ota
         run: node scripts/build-ota-release.mjs
 
-      # Expo CLI generates Android Gradle files on this runner only; no Expo account,
-      # EAS token, EAS Update, or Expo cloud build is used.
       - name: Generate native Android project
         run: pnpm exec expo prebuild --platform android --no-install
 
-      - name: Build standalone release APK with Gradle
+      - name: Build standalone Users release APK with Gradle
         run: |
           chmod +x android/gradlew
           cd android
           ./gradlew assembleRelease
 
-      - name: Verify embedded JavaScript bundle, alignment, and signature
+      - name: Verify Users APK bundle, alignment, and signature
         run: |
           APK=android/app/build/outputs/apk/release/app-release.apk
           test -s "$APK"
@@ -81,10 +80,98 @@ jobs:
           "$BUILD_TOOLS_DIR/zipalign" -c -p -v 4 "$APK" >/dev/null
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK"
 
-      - name: Rename APK release asset
+      - name: Stage Users release assets
         run: |
-          cp android/app/build/outputs/apk/release/app-release.apk "Awwad Download.apk"
-          cp android/app/build/outputs/apk/release/app-release.apk "AwwadDownload-v${{ github.run_number }}.apk"
+          mkdir -p out-user
+          cp android/app/build/outputs/apk/release/app-release.apk "out-user/Awwad Download.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "out-user/AwwadDownload-v${{ github.run_number }}.apk"
+          cp -r release-ota/* out-user/
+
+      - name: Upload Users build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: user-release-files
+          path: out-user/
+
+  build-admin-apk:
+    name: Build Dedicated Admin Control APK
+    runs-on: ubuntu-latest
+    env:
+      EXPO_PUBLIC_API_BASE_URL: ${{ vars.EXPO_PUBLIC_API_BASE_URL || 'https://awadload-4jtptf7c.manus.space' }}
+      EXPO_PUBLIC_ADMIN_EDITION: "1"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.12.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install JavaScript dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate native Android project (Admin Edition)
+        run: pnpm exec expo prebuild --platform android --no-install
+
+      - name: Build standalone Admin release APK with Gradle
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleRelease
+
+      - name: Verify Admin APK bundle, alignment, and signature
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          test -s "$APK"
+          unzip -l "$APK" | grep -q 'assets/index.android.bundle' || {
+            echo 'Admin APK is missing the embedded JavaScript bundle.' >&2
+            exit 1
+          }
+          BUILD_TOOLS_DIR="$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/"* | sort -V | tail -n 1)"
+          "$BUILD_TOOLS_DIR/zipalign" -c -p -v 4 "$APK" >/dev/null
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK"
+
+      - name: Stage Admin APK release assets
+        run: |
+          mkdir -p out-admin
+          cp android/app/build/outputs/apk/release/app-release.apk "out-admin/AwwadDownload-Admin.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "out-admin/AwwadDownload-Admin-v${{ github.run_number }}.apk"
+
+      - name: Upload Admin build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: admin-release-files
+          path: out-admin/
+
+  publish-release:
+    name: Publish Users and Admin APKs as GitHub Release
+    needs: [build-apk, build-admin-apk]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Users release files
+        uses: actions/download-artifact@v4
+        with:
+          name: user-release-files
+          path: release-bundle
+
+      - name: Download Admin release files
+        uses: actions/download-artifact@v4
+        with:
+          name: admin-release-files
+          path: release-bundle
 
       - name: Publish APK and OTA assets as a GitHub Release
         uses: softprops/action-gh-release@v2
@@ -92,13 +179,7 @@ jobs:
           tag_name: apk-build-${{ github.run_number }}
           name: AwwadDownload build ${{ github.run_number }}
           target_commitish: ${{ github.sha }}
-          files: |
-            Awwad Download.apk
-            AwwadDownload-v${{ github.run_number }}.apk
-            release-ota/*
+          files: release-bundle/*
           body: |
-            Standalone APK and Android Expo Updates assets built from commit ${{ github.sha }}.
-            APK asset name: Awwad Download.apk. Permanent download link: https://awadload-4jtptf7c.manus.space/download/latest.apk
-            OTA runtime version: ${{ steps.ota-runtime.outputs.runtime_version }}
-            OTA manifest and assets are served by the app's self-hosted API; EAS Update is not used.
-            Default API: https://awadload-4jtptf7c.manus.space. Override with EXPO_PUBLIC_API_BASE_URL if needed.
+            Standalone Users APK (`AwwadDownload-v${{ github.run_number }}.apk`) and Dedicated Admin APK (`AwwadDownload-Admin-v${{ github.run_number }}.apk`) built from commit ${{ github.sha }}.
+            Default API: https://awadload-4jtptf7c.manus.space.
