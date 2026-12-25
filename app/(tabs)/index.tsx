@@ -633,14 +633,21 @@ export default function HomeScreen() {
               <View style={s.heroTopRow}>
                 <View style={s.livePill}>
                   <View style={s.liveDot} />
-                  <Text style={s.livePillText}>{controlConfig.heroBadge}</Text>
+                  <Text style={s.livePillText} numberOfLines={1}>{controlConfig.heroBadge}</Text>
                 </View>
               </View>
-              <Text style={s.heroTitle} numberOfLines={2}>{controlConfig.heroTitle}</Text>
+              <Text
+                style={s.heroTitle}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.78}
+              >
+                {controlConfig.heroTitle}
+              </Text>
               <View style={s.platformsRow}>
                 {visiblePlatforms.map((p) => (
                   <View key={p.key} style={s.platformChip}>
-                    <MaterialCommunityIcons name={p.icon as never} size={12} color={C.white} />
+                    <MaterialCommunityIcons name={p.icon as never} size={10} color={C.white} />
                     <Text style={s.platformChipText}>{p.name}</Text>
                   </View>
                 ))}
@@ -1051,15 +1058,15 @@ const s = StyleSheet.create({
   maintenanceTitle: { color: "#92400E", fontSize: 16, fontWeight: "800", textAlign: "center" },
   maintenanceText: { color: "#78350F", fontSize: 12, textAlign: "center", lineHeight: 19 },
 
-  heroCompact: { borderRadius: 18, backgroundColor: C.deep, paddingHorizontal: 14, paddingVertical: 11, gap: 6 },
+  heroCompact: { borderRadius: 15, backgroundColor: C.deep, paddingHorizontal: 11, paddingVertical: 8, gap: 5 },
   heroTopRow: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between" },
-  livePill: { flexDirection: "row-reverse", alignItems: "center", gap: 5, backgroundColor: "#FFFFFF18", borderRadius: 20, paddingHorizontal: 8, paddingVertical: 3 },
-  liveDot: { height: 5, width: 5, borderRadius: 3, backgroundColor: "#A5E6BE" },
-  livePillText: { color: "#CBE8DC", fontSize: 9, fontWeight: "700" },
-  heroTitle: { color: C.white, fontSize: 16, lineHeight: 23, fontWeight: "800", textAlign: "right" },
-  platformsRow: { flexDirection: "row-reverse", flexWrap: "wrap", gap: 5, marginTop: 1 },
-  platformChip: { flexDirection: "row-reverse", alignItems: "center", gap: 4, backgroundColor: "#FFFFFF1A", borderRadius: 14, paddingHorizontal: 8, paddingVertical: 3 },
-  platformChipText: { color: C.white, fontSize: 10, fontWeight: "700" },
+  livePill: { flexDirection: "row-reverse", alignItems: "center", gap: 4, backgroundColor: "#FFFFFF18", borderRadius: 16, paddingHorizontal: 7, paddingVertical: 2 },
+  liveDot: { height: 4, width: 4, borderRadius: 2, backgroundColor: "#A5E6BE" },
+  livePillText: { color: "#CBE8DC", fontSize: 8.5, fontWeight: "700" },
+  heroTitle: { color: C.white, fontSize: 13, lineHeight: 19, fontWeight: "800", textAlign: "right" },
+  platformsRow: { flexDirection: "row-reverse", flexWrap: "wrap", gap: 4, marginTop: 1 },
+  platformChip: { flexDirection: "row-reverse", alignItems: "center", gap: 3, backgroundColor: "#FFFFFF1A", borderRadius: 10, paddingHorizontal: 6, paddingVertical: 2 },
+  platformChipText: { color: C.white, fontSize: 9, fontWeight: "700" },
 
   inputCard: { backgroundColor: C.white, borderColor: C.line, borderWidth: 1, borderRadius: 16, paddingHorizontal: 12, paddingTop: 8, paddingBottom: 8, gap: 6 },
   inputCardError: { borderColor: "#EDB5AD" },
