@@ -8,12 +8,16 @@ import { AdBanner } from "@/components/ad-banner";
 import { ScreenContainer } from "@/components/screen-container";
 import {
   changeAdminPin,
+  fetchRemoteAppControlConfig,
   getCachedAppControlConfig,
+  getRemoteSyncStatus,
   loadAppControlConfig,
   resetAdminControlConfig,
   saveAdminControlConfig,
   subscribeAppControlConfig,
+  subscribeRemoteSyncStatus,
   uploadAdMediaFile,
+  type RemoteSyncStatus,
 } from "@/lib/app-control";
 import { isAdminEdition } from "@/lib/app-edition";
 import {
@@ -61,6 +65,8 @@ export default function AdminPanelScreen() {
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [mediaUploadNote, setMediaUploadNote] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
+  const [statusIsWarning, setStatusIsWarning] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<RemoteSyncStatus>(getRemoteSyncStatus);
 
   // Ad Editor Modal State
   const [adModalOpen, setAdModalOpen] = useState(false);
@@ -100,8 +106,12 @@ export default function AdminPanelScreen() {
       return;
     }
     const unsub = subscribeAppControlConfig((cfg) => setDraft(cfg));
-    void loadAppControlConfig();
-    return unsub;
+    const unsubSync = subscribeRemoteSyncStatus((st) => setSyncStatus(st));
+    void loadAppControlConfig().then(() => fetchRemoteAppControlConfig());
+    return () => {
+      unsub();
+      unsubSync();
+    };
   }, [adminEdition, router]);
 
   if (!adminEdition) return null;
@@ -109,15 +119,21 @@ export default function AdminPanelScreen() {
   const persistConfig = async (next: AppControlConfig, message = "تم حفظ التغييرات") => {
     setSaving(true);
     setStatusMsg("");
+    setStatusIsWarning(false);
     try {
       const res = await saveAdminControlConfig(next);
       setDraft(res.config);
-      setStatusMsg(
-        res.syncedRemote
-          ? `${message} ونشرها عبر الخادم للجميع ✓`
-          : `${message} على هذا الجهاز ✓`,
-      );
+      if (res.syncedRemote) {
+        setStatusIsWarning(false);
+        setStatusMsg(`${message} ونُشر على السيرفر ليظهر للمستخدمين فورًا ✓`);
+      } else {
+        setStatusIsWarning(true);
+        setStatusMsg(
+          `⚠️ ${message} على جهاز المسؤول فقط — لم يصل لتطبيق المستخدمين لأن سيرفر النشر غير محدّث بعد.`,
+        );
+      }
     } catch {
+      setStatusIsWarning(true);
       setStatusMsg("تعذّر حفظ التعديلات.");
     } finally {
       setSaving(false);
@@ -217,8 +233,8 @@ export default function AdminPanelScreen() {
       setAdBanners((prev) => Array.from(new Set([...prev, ...stored])).slice(0, 10));
       setMediaUploadNote(
         remoteCount > 0
-          ? `تم رفع ${stored.length} صورة بانر على الخادم للجميع ✓`
-          : `تم حفظ ${stored.length} صورة بانر للإعلان ✓`,
+          ? `تم رفع ${stored.length} صورة بانر على الخادم لتظهر لكل المستخدمين ✓`
+          : `⚠️ تم حفظ ${stored.length} صورة محليًا على هذا الجهاز فقط — لرفعها للمستخدمين يجب تفعيل/إعادة نشر الخادم أولًا.`,
       );
     } catch {
       Alert.alert("تنبيه", "تعذّر قراءة الصورة المختارة من الجهاز.");
@@ -242,8 +258,8 @@ export default function AdminPanelScreen() {
       setAdFlashMediaUrl(uploaded.url);
       setMediaUploadNote(
         uploaded.uploadedRemote
-          ? "تم رفع ملف الفلاش / الفيديو على الخادم للجميع ✓"
-          : "تم حفظ ملف الفلاش / الفيديو للإعلان ✓",
+          ? "تم رفع ملف الفلاش / الفيديو على الخادم لتظهر لكل المستخدمين ✓"
+          : "⚠️ تم حفظ الملف محليًا على هذا الجهاز فقط — لرفعه للمستخدمين يجب تفعيل/إعادة نشر الخادم أولًا.",
       );
     } catch {
       Alert.alert("تنبيه", "تعذّر قراءة ملف الفلاش أو الفيديو من الجهاز.");
@@ -424,10 +440,36 @@ export default function AdminPanelScreen() {
         })}
       </View>
 
+      {syncStatus !== "unknown" && (
+        <View style={[s.syncBanner, syncStatus === "online" ? s.syncBannerOnline : s.syncBannerOffline]}>
+          <MaterialCommunityIcons
+            name={syncStatus === "online" ? "cloud-check-outline" : "cloud-off-outline"}
+            size={15}
+            color={syncStatus === "online" ? C.greenDark : "#92400E"}
+          />
+          <Text style={[s.syncBannerText, syncStatus === "online" ? s.syncTextOnline : s.syncTextOffline]}>
+            {syncStatus === "online"
+              ? "متصل بالسيرفر المباشر — أي إعلان تضيفه يظهر للمستخدمين فورًا"
+              : "غير متصل بسيرفر النشر — التعديلات تُحفظ على جهازك فقط حتى يُحدّث السيرفر"}
+          </Text>
+          <Pressable
+            onPress={() => void fetchRemoteAppControlConfig()}
+            hitSlop={6}
+            style={s.retrySyncBtn}
+          >
+            <Text style={s.retrySyncText}>فحص</Text>
+          </Pressable>
+        </View>
+      )}
+
       {!!statusMsg && (
-        <View style={s.statusPill}>
-          <MaterialCommunityIcons name="check-circle" size={16} color={C.greenDark} />
-          <Text style={s.statusPillText}>{statusMsg}</Text>
+        <View style={[s.statusPill, statusIsWarning && s.statusPillWarning]}>
+          <MaterialCommunityIcons
+            name={statusIsWarning ? "alert-circle-outline" : "check-circle"}
+            size={16}
+            color={statusIsWarning ? "#92400E" : C.greenDark}
+          />
+          <Text style={[s.statusPillText, statusIsWarning && s.statusPillTextWarning]}>{statusMsg}</Text>
         </View>
       )}
 
@@ -884,8 +926,19 @@ const s = StyleSheet.create({
   tabText: { color: C.greenDark, fontSize: 11, fontWeight: "800" },
   tabTextActive: { color: C.white },
 
+  syncBanner: { flexDirection: "row-reverse", alignItems: "center", gap: 6, marginHorizontal: 14, marginTop: 8, borderRadius: 11, paddingHorizontal: 10, paddingVertical: 7, borderWidth: 1 },
+  syncBannerOnline: { backgroundColor: "#ECFDF5", borderColor: "#A7F3D0" },
+  syncBannerOffline: { backgroundColor: "#FEF3C7", borderColor: "#FCD34D" },
+  syncBannerText: { flex: 1, fontSize: 10.5, fontWeight: "700", textAlign: "right", lineHeight: 15 },
+  syncTextOnline: { color: C.greenDark },
+  syncTextOffline: { color: "#92400E" },
+  retrySyncBtn: { backgroundColor: "#FFFFFFCC", borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4 },
+  retrySyncText: { color: C.ink, fontSize: 10, fontWeight: "800" },
+
   statusPill: { flexDirection: "row-reverse", alignItems: "center", gap: 6, marginHorizontal: 14, marginTop: 8, backgroundColor: C.mint, borderRadius: 11, paddingHorizontal: 11, paddingVertical: 7 },
+  statusPillWarning: { backgroundColor: "#FEF3C7", borderWidth: 1, borderColor: "#FCD34D" },
   statusPillText: { flex: 1, color: C.greenDark, fontSize: 11, fontWeight: "700", textAlign: "right" },
+  statusPillTextWarning: { color: "#92400E" },
 
   page: { padding: 14, gap: 11, paddingBottom: 28 },
   card: { backgroundColor: C.white, borderRadius: 16, borderWidth: 1, borderColor: C.line, padding: 13, gap: 8 },

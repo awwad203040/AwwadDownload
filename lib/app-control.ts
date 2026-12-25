@@ -12,9 +12,14 @@ const ADMIN_PIN_STORAGE_KEY = "awadload.admin-pin.v1";
 const ADMIN_TOKEN_STORAGE_KEY = "awadload.admin-token.v1";
 export const DEFAULT_ADMIN_PIN = "203040";
 
+export type RemoteSyncStatus = "unknown" | "online" | "offline";
+
 type Listener = (config: AppControlConfig) => void;
+type SyncStatusListener = (status: RemoteSyncStatus) => void;
 const listeners = new Set<Listener>();
+const syncListeners = new Set<SyncStatusListener>();
 let currentConfig: AppControlConfig = DEFAULT_APP_CONTROL_CONFIG;
+let currentSyncStatus: RemoteSyncStatus = "unknown";
 
 function notify(next: AppControlConfig) {
   currentConfig = next;
@@ -25,6 +30,29 @@ function notify(next: AppControlConfig) {
       // Ignore subscriber errors
     }
   });
+}
+
+function notifySyncStatus(status: RemoteSyncStatus) {
+  currentSyncStatus = status;
+  syncListeners.forEach((fn) => {
+    try {
+      fn(status);
+    } catch {
+      // Ignore subscriber errors
+    }
+  });
+}
+
+export function subscribeRemoteSyncStatus(listener: SyncStatusListener): () => void {
+  syncListeners.add(listener);
+  listener(currentSyncStatus);
+  return () => {
+    syncListeners.delete(listener);
+  };
+}
+
+export function getRemoteSyncStatus(): RemoteSyncStatus {
+  return currentSyncStatus;
 }
 
 export function subscribeAppControlConfig(listener: Listener): () => void {
@@ -54,29 +82,41 @@ export async function loadAppControlConfig(): Promise<AppControlConfig> {
 
 export async function fetchRemoteAppControlConfig(): Promise<AppControlConfig> {
   const baseUrl = getApiBaseUrl();
-  if (!baseUrl) return currentConfig;
+  if (!baseUrl) {
+    notifySyncStatus("offline");
+    return currentConfig;
+  }
 
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
-    const res = await fetch(`${baseUrl}/api/app-config`, {
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const sep = baseUrl.includes("?") ? "&" : "?";
+    const res = await fetch(`${baseUrl}/api/app-config${sep}_t=${Date.now()}`, {
       method: "GET",
-      headers: { Accept: "application/json" },
+      headers: {
+        Accept: "application/json",
+        "Cache-Control": "no-cache",
+        Pragma: "no-cache",
+      },
+      cache: "no-store",
       signal: controller.signal,
     });
     clearTimeout(timer);
-    if (!res.ok) return currentConfig;
+    if (!res.ok) {
+      notifySyncStatus("offline");
+      return currentConfig;
+    }
     const json = (await res.json()) as unknown;
     const remote = normalizeAppControlConfig(json);
+    notifySyncStatus("online");
 
-    const localTime = Date.parse(currentConfig.updatedAt) || 0;
-    const remoteTime = Date.parse(remote.updatedAt) || 0;
-    if (remoteTime >= localTime) {
+    if (JSON.stringify(remote) !== JSON.stringify(currentConfig)) {
       await AsyncStorage.setItem(CONTROL_STORAGE_KEY, JSON.stringify(remote)).catch(() => undefined);
       notify(remote);
     }
   } catch {
     // Offline or backend not yet updated; keep local config cleanly
+    notifySyncStatus("offline");
   }
   return currentConfig;
 }
@@ -165,11 +205,14 @@ export async function saveAdminControlConfig(
     clearTimeout(timer);
     if (res.ok) {
       const saved = normalizeAppControlConfig(await res.json());
+      notifySyncStatus("online");
       await AsyncStorage.setItem(CONTROL_STORAGE_KEY, JSON.stringify(saved)).catch(() => undefined);
       notify(saved);
       return { config: saved, syncedRemote: true };
     }
+    notifySyncStatus("offline");
   } catch {
+    notifySyncStatus("offline");
     // Keep local save
   }
   return { config: normalized, syncedRemote: false };

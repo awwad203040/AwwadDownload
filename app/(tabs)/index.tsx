@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, AppState, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as DocumentPicker from "expo-document-picker";
@@ -145,18 +145,36 @@ export default function HomeScreen() {
       if (map[AUTO_SHARE_DL_KEY] === "yes") setAutoDownloadOnShare(true);
     }).catch(() => undefined);
 
-    let otaTimer: ReturnType<typeof setTimeout> | null = null;
-    if (Platform.OS !== "web" && !__DEV__) {
-      otaTimer = setTimeout(() => {
-        void stageAvailableUpdateSilently(Updates).then((outcome) => {
-          if (outcome === "ready") setOtaReady(true);
-        });
-      }, 3000);
-    }
+    let lastOtaCheckAt = 0;
+    const checkOtaSilently = () => {
+      if (Platform.OS === "web" || __DEV__) return;
+      const now = Date.now();
+      if (now - lastOtaCheckAt < 120_000) return;
+      lastOtaCheckAt = now;
+      void stageAvailableUpdateSilently(Updates).then((outcome) => {
+        if (outcome === "ready") setOtaReady(true);
+      });
+    };
+
+    const otaTimer = setTimeout(checkOtaSilently, 2500);
+    const adPollTimer = setInterval(() => {
+      if (AppState.currentState === "active") {
+        void fetchRemoteAppControlConfig();
+      }
+    }, 20_000);
+
+    const appStateSub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") {
+        void fetchRemoteAppControlConfig();
+        checkOtaSilently();
+      }
+    });
 
     return () => {
       unsub();
-      if (otaTimer) clearTimeout(otaTimer);
+      clearTimeout(otaTimer);
+      clearInterval(adPollTimer);
+      appStateSub.remove();
     };
   }, []);
 
@@ -1142,8 +1160,8 @@ const s = StyleSheet.create({
   customTitle: { color: C.ink, fontSize: 12, fontWeight: "700", textAlign: "right" },
   customSub: { color: C.muted, fontSize: 10, textAlign: "right" },
 
-  otaPill: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "center", gap: 6, backgroundColor: "#E5F5ED", borderWidth: 1, borderColor: "#BCE0CE", borderRadius: 12, paddingHorizontal: 10, paddingVertical: 8 },
-  otaPillText: { flex: 1, color: C.greenDark, fontSize: 10, fontWeight: "700", textAlign: "right" },
+  otaPill: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "center", gap: 6, backgroundColor: "#D1FAE5", borderWidth: 1.5, borderColor: "#10B981", borderRadius: 13, paddingHorizontal: 12, paddingVertical: 10 },
+  otaPillText: { flex: 1, color: "#065F46", fontSize: 11, fontWeight: "800", textAlign: "right" },
   footer: { color: "#8C9C96", fontSize: 9, textAlign: "center", marginTop: 2 },
 
   modalBackdrop: { flex: 1, backgroundColor: "rgba(15, 35, 30, 0.55)", justifyContent: "center", padding: 22 },
