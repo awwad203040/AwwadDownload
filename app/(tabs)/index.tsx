@@ -149,7 +149,7 @@ export default function HomeScreen() {
     const checkOtaSilently = () => {
       if (Platform.OS === "web" || __DEV__) return;
       const now = Date.now();
-      if (now - lastOtaCheckAt < 120_000) return;
+      if (now - lastOtaCheckAt < 30_000) return;
       lastOtaCheckAt = now;
       void stageAvailableUpdateSilently(Updates).then((outcome) => {
         if (outcome === "ready") setOtaReady(true);
