@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import * as DocumentPicker from "expo-document-picker";
-import * as FileSystem from "expo-file-system/legacy";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
 import { AdBanner } from "@/components/ad-banner";
@@ -14,10 +13,12 @@ import {
   resetAdminControlConfig,
   saveAdminControlConfig,
   subscribeAppControlConfig,
+  uploadAdMediaFile,
 } from "@/lib/app-control";
 import {
   AD_ACCENT_COLORS,
   AD_FLASH_STYLES,
+  DEFAULT_ADVERTISER_WHATSAPP,
   type AdBannerItem,
   type AdFlashStyle,
   type AdOpenMode,
@@ -50,23 +51,13 @@ const SHORTCUT_ICONS = [
   { label: "رابط", value: "web" },
 ] as const;
 
-async function copyPickedMediaToAdStore(sourceUri: string, filename?: string): Promise<string> {
-  const baseDir = FileSystem.documentDirectory;
-  if (!baseDir) return sourceUri;
-  const mediaDir = `${baseDir}ad-media/`;
-  await FileSystem.makeDirectoryAsync(mediaDir, { intermediates: true }).catch(() => undefined);
-  const extMatch = (filename || sourceUri).match(/\.(png|jpg|jpeg|webp|gif|mp4|mov|m4v|webm)$/i);
-  const ext = extMatch ? extMatch[0].toLowerCase() : ".dat";
-  const dest = `${mediaDir}ad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}${ext}`;
-  await FileSystem.copyAsync({ from: sourceUri, to: dest });
-  return dest;
-}
-
 export default function AdminPanelScreen() {
   const router = useRouter();
   const [tab, setTab] = useState<AdminTab>("ads");
   const [draft, setDraft] = useState<AppControlConfig>(getCachedAppControlConfig);
   const [saving, setSaving] = useState(false);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [mediaUploadNote, setMediaUploadNote] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
 
   // Ad Editor Modal State
@@ -132,7 +123,7 @@ export default function AdminPanelScreen() {
     setAdFullDescription("");
     setAdAdvertiserName("");
     setAdPromoCode("");
-    setAdContactPhone("");
+    setAdContactPhone(DEFAULT_ADVERTISER_WHATSAPP);
     setAdCta("عرض الإعلان");
     setAdTargetUrl("");
     setAdBannerDraftUrl("");
@@ -143,6 +134,7 @@ export default function AdminPanelScreen() {
     setAdBadge("إعلان");
     setAdAccent(AD_ACCENT_COLORS[0].value);
     setAdPlacement("top");
+    setMediaUploadNote("");
     setAdModalOpen(true);
   };
 
@@ -167,7 +159,23 @@ export default function AdminPanelScreen() {
     setAdBadge(ad.badgeText);
     setAdAccent(ad.accentColor);
     setAdPlacement(ad.placement);
+    setMediaUploadNote("");
     setAdModalOpen(true);
+  };
+
+  const applyStorePreset = () => {
+    if (!adTitle.trim()) setAdTitle("عرض مميز للمتاجر والمؤسسات");
+    if (!adSubtitle.trim()) setAdSubtitle("اضغط لمشاهدة البانر والخصومات كاملة");
+    if (!adFullDescription.trim()) {
+      setAdFullDescription(
+        "عرض خاص مقدم عبر تطبيق عواد تحميل.\n\n• جودة عالية وخدمة عملاء متواصلة.\n• تواصل معنا مباشرة عبر واتساب أو زر الموقع بالأسفل.",
+      );
+    }
+    if (!adContactPhone.trim()) setAdContactPhone(DEFAULT_ADVERTISER_WHATSAPP);
+    setAdBadge("متجر / مؤسسة");
+    setAdCta("شاهد العرض");
+    setAdFlashStyle("pulse");
+    setAdOpenMode("landing");
   };
 
   const addBannerUrlToDraft = () => {
@@ -189,14 +197,25 @@ export default function AdminPanelScreen() {
         copyToCacheDirectory: true,
       });
       if (res.canceled || !res.assets?.length) return;
+      setUploadingMedia(true);
+      setMediaUploadNote("");
       const stored: string[] = [];
+      let remoteCount = 0;
       for (const asset of res.assets.slice(0, 6)) {
-        const uri = await copyPickedMediaToAdStore(asset.uri, asset.name);
-        stored.push(uri);
+        const uploaded = await uploadAdMediaFile(asset.uri, asset.name);
+        stored.push(uploaded.url);
+        if (uploaded.uploadedRemote) remoteCount += 1;
       }
       setAdBanners((prev) => Array.from(new Set([...prev, ...stored])).slice(0, 10));
+      setMediaUploadNote(
+        remoteCount > 0
+          ? `تم رفع ${stored.length} صورة بانر على الخادم للجميع ✓`
+          : `تم حفظ ${stored.length} صورة بانر للإعلان ✓`,
+      );
     } catch {
       Alert.alert("تنبيه", "تعذّر قراءة الصورة المختارة من الجهاز.");
+    } finally {
+      setUploadingMedia(false);
     }
   };
 
@@ -208,11 +227,20 @@ export default function AdminPanelScreen() {
         copyToCacheDirectory: true,
       });
       if (res.canceled || !res.assets?.[0]) return;
+      setUploadingMedia(true);
+      setMediaUploadNote("");
       const asset = res.assets[0];
-      const stored = await copyPickedMediaToAdStore(asset.uri, asset.name);
-      setAdFlashMediaUrl(stored);
+      const uploaded = await uploadAdMediaFile(asset.uri, asset.name);
+      setAdFlashMediaUrl(uploaded.url);
+      setMediaUploadNote(
+        uploaded.uploadedRemote
+          ? "تم رفع ملف الفلاش / الفيديو على الخادم للجميع ✓"
+          : "تم حفظ ملف الفلاش / الفيديو للإعلان ✓",
+      );
     } catch {
       Alert.alert("تنبيه", "تعذّر قراءة ملف الفلاش أو الفيديو من الجهاز.");
+    } finally {
+      setUploadingMedia(false);
     }
   };
 
@@ -623,7 +651,11 @@ export default function AdminPanelScreen() {
         <View style={s.modalBackdrop}>
           <ScrollView contentContainerStyle={s.modalScroll} keyboardShouldPersistTaps="handled">
             <View style={s.modalCard}>
-              <Text style={s.modalTitle}>{editingAdId ? "تعديل الإعلان والصفحة الخلفية" : "إضافة إعلان جديد"}</Text>
+              <Text style={s.modalTitle}>{editingAdId ? "تعديل الإعلان والصفحة الخلفية" : "إضافة إعلان متجر / مؤسسة"}</Text>
+              <Pressable onPress={applyStorePreset} style={s.pickMediaBtn}>
+                <MaterialCommunityIcons name="storefront-outline" size={16} color={C.greenDark} />
+                <Text style={s.pickMediaBtnText}>تعبئة قالب جاهز لمتجر أو مؤسسة</Text>
+              </Pressable>
 
               <Text style={s.sectionHeaderLabel}>1. بيانات الشريط الإعلاني بالواجهة</Text>
               <Text style={s.label}>عنوان الإعلان *</Text>
@@ -710,7 +742,14 @@ export default function AdminPanelScreen() {
                 textAlignVertical="top"
               />
 
-              <Text style={s.label}>صور البنرات الإعلانية ({adBanners.length})</Text>
+              <Text style={s.label}>صور / بنرات الدعاية للمتاجر والمؤسسات ({adBanners.length})</Text>
+              <Pressable disabled={uploadingMedia} onPress={() => void pickBannerImagesFromPhone()} style={s.pickMediaBtn}>
+                <MaterialCommunityIcons name="image-multiple-outline" size={16} color={C.greenDark} />
+                <Text style={s.pickMediaBtnText}>
+                  {uploadingMedia ? "جارٍ رفع البانر…" : "رفع صورة / بنر من الجهاز"}
+                </Text>
+              </Pressable>
+              {!!mediaUploadNote && <Text style={s.urlPreview}>{mediaUploadNote}</Text>}
               <View style={s.inlineInputRow}>
                 <Pressable onPress={addBannerUrlToDraft} style={s.inlineAddBtn}>
                   <Text style={s.inlineAddBtnText}>+ إضافة</Text>
@@ -718,16 +757,12 @@ export default function AdminPanelScreen() {
                 <TextInput
                   value={adBannerDraftUrl}
                   onChangeText={setAdBannerDraftUrl}
-                  placeholder="https://.../banner.jpg"
+                  placeholder="أو الصق رابط بانر https://..."
                   autoCapitalize="none"
                   style={[s.input, { flex: 1 }]}
                   textAlign="left"
                 />
               </View>
-              <Pressable onPress={() => void pickBannerImagesFromPhone()} style={s.pickMediaBtn}>
-                <MaterialCommunityIcons name="image-multiple-outline" size={16} color={C.greenDark} />
-                <Text style={s.pickMediaBtnText}>اختيار صور بنرات من الجهاز</Text>
-              </Pressable>
 
               {adBanners.length > 0 && (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.bannerThumbsRow}>
@@ -755,9 +790,9 @@ export default function AdminPanelScreen() {
                 textAlign="left"
               />
               <View style={s.inlineInputRow}>
-                <Pressable onPress={() => void pickFlashMediaFromPhone()} style={[s.pickMediaBtn, { flex: 1 }]}>
+                <Pressable disabled={uploadingMedia} onPress={() => void pickFlashMediaFromPhone()} style={[s.pickMediaBtn, { flex: 1 }]}>
                   <MaterialCommunityIcons name="movie-open-play-outline" size={16} color={C.greenDark} />
-                  <Text style={s.pickMediaBtnText}>اختيار فيديو / GIF من الجهاز</Text>
+                  <Text style={s.pickMediaBtnText}>{uploadingMedia ? "جارٍ الرفع…" : "رفع فيديو / GIF من الجهاز"}</Text>
                 </Pressable>
                 {!!adFlashMediaUrl && (
                   <Pressable onPress={() => setAdFlashMediaUrl("")} style={s.clearMediaBtn}>

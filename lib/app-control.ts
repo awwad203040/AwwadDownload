@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as FileSystem from "expo-file-system/legacy";
 import { getApiBaseUrl } from "@/constants/oauth";
 import {
   DEFAULT_APP_CONTROL_CONFIG,
@@ -237,4 +238,68 @@ export async function resetAdminControlConfig(adminPin?: string): Promise<{ conf
     },
     adminPin,
   );
+}
+
+export async function uploadAdMediaFile(
+  sourceUri: string,
+  filename?: string,
+): Promise<{ url: string; uploadedRemote: boolean }> {
+  const baseDir = FileSystem.documentDirectory;
+  let localUri = sourceUri;
+  if (baseDir) {
+    const mediaDir = `${baseDir}ad-media/`;
+    await FileSystem.makeDirectoryAsync(mediaDir, { intermediates: true }).catch(() => undefined);
+    const extMatch = (filename || sourceUri).match(/\.(png|jpg|jpeg|webp|gif|mp4|mov|m4v|webm)$/i);
+    const ext = extMatch ? extMatch[0].toLowerCase() : ".jpg";
+    const dest = `${mediaDir}ad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}${ext}`;
+    try {
+      await FileSystem.copyAsync({ from: sourceUri, to: dest });
+      localUri = dest;
+    } catch {
+      localUri = sourceUri;
+    }
+  }
+
+  const baseUrl = getApiBaseUrl();
+  if (!baseUrl) {
+    return { url: localUri, uploadedRemote: false };
+  }
+
+  try {
+    const info = await FileSystem.getInfoAsync(localUri);
+    if (info.exists && typeof info.size === "number" && info.size > 16 * 1024 * 1024) {
+      return { url: localUri, uploadedRemote: false };
+    }
+    const dataBase64 = await FileSystem.readAsStringAsync(localUri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+    const token = await AsyncStorage.getItem(ADMIN_TOKEN_STORAGE_KEY).catch(() => null);
+    const pin = await getStoredAdminPin();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const res = await fetch(`${baseUrl}/api/admin/upload-media`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        "x-admin-pin": pin,
+      },
+      body: JSON.stringify({
+        filename: filename || localUri.split("/").pop() || "banner.jpg",
+        dataBase64,
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (res.ok) {
+      const data = (await res.json()) as { url?: string };
+      if (data.url && /^https?:\/\//i.test(data.url)) {
+        return { url: data.url, uploadedRemote: true };
+      }
+    }
+  } catch {
+    // Fallback to local saved file when offline or backend is unreachable
+  }
+
+  return { url: localUri, uploadedRemote: false };
 }

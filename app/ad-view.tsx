@@ -183,7 +183,9 @@ export default function AdLandingScreen() {
 
   const handleCall = () => {
     if (!ad.contactPhone) return;
-    void Linking.openURL(`tel:${ad.contactPhone.replace(/\s+/g, "")}`).catch(() => undefined);
+    const cleaned = ad.contactPhone.replace(/[^0-9+]/g, "");
+    const telNumber = cleaned.startsWith("00") ? `+${cleaned.slice(2)}` : cleaned;
+    void Linking.openURL(`tel:${telNumber}`).catch(() => undefined);
   };
 
   const handleShareAd = async () => {
@@ -360,7 +362,7 @@ export default function AdLandingScreen() {
               {!!waDigits && (
                 <Pressable onPress={handleOpenWhatsApp} style={({ pressed }) => [s.waBtn, pressed && s.pressed]}>
                   <MaterialCommunityIcons name="whatsapp" size={18} color={C.white} />
-                  <Text style={s.contactBtnText}>واتساب مباشر</Text>
+                  <Text style={s.contactBtnText}>واتساب: {ad.contactPhone}</Text>
                 </Pressable>
               )}
               {!!ad.contactPhone && (
@@ -373,12 +375,16 @@ export default function AdLandingScreen() {
           )}
 
           {!ad.targetUrl && !ad.contactPhone && (
-            <View style={s.infoNote}>
-              <MaterialCommunityIcons name="information-outline" size={16} color={C.greenDark} />
-              <Text style={s.infoNoteText}>
-                يمكن للمسؤول تعديل هذا الإعلان وإضافة بنرات وفلاش وروابط تواصل مباشرة من لوحة تحكم المسؤول.
-              </Text>
-            </View>
+            <Pressable
+              onPress={() => {
+                const msg = encodeURIComponent("مرحبًا، أرغب في الإعلان داخل تطبيق عواد تحميل");
+                void Linking.openURL(`https://wa.me/201005352684?text=${msg}`).catch(() => undefined);
+              }}
+              style={({ pressed }) => [s.waBtn, pressed && s.pressed]}
+            >
+              <MaterialCommunityIcons name="whatsapp" size={18} color={C.white} />
+              <Text style={s.contactBtnText}>للدعاية والإعلان واتساب: 002-01005352684</Text>
+            </Pressable>
           )}
         </View>
       </ScrollView>

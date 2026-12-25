@@ -531,10 +531,26 @@ export default function HomeScreen() {
     setProgress(0);
   };
 
+  const ownerTapCount = useRef(0);
+  const ownerTapResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const openAdminPrompt = () => {
     setPinInput("");
     setPinError("");
     setAdminModalOpen(true);
+  };
+
+  const handleSecretFooterTap = () => {
+    ownerTapCount.current += 1;
+    if (ownerTapResetTimer.current) clearTimeout(ownerTapResetTimer.current);
+    if (ownerTapCount.current >= 5) {
+      ownerTapCount.current = 0;
+      openAdminPrompt();
+      return;
+    }
+    ownerTapResetTimer.current = setTimeout(() => {
+      ownerTapCount.current = 0;
+    }, 2500);
   };
 
   const submitAdminPin = async () => {
@@ -564,7 +580,7 @@ export default function HomeScreen() {
       <ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         {/* Compact Brand Header */}
         <View style={s.topline}>
-          <Pressable onLongPress={openAdminPrompt} style={s.brandBlock}>
+          <Pressable onLongPress={openAdminPrompt} delayLongPress={2000} style={s.brandBlock}>
             <Image source={require("@/assets/images/icon.png")} style={s.logo} contentFit="cover" />
             <View>
               <Text style={s.brandName}>{controlConfig.brandName}</Text>
@@ -576,9 +592,6 @@ export default function HomeScreen() {
               <MaterialCommunityIcons name="cellphone-arrow-down" size={13} color={C.greenDark} />
               <Text style={s.secureText}>على الهاتف</Text>
             </View>
-            <Pressable onPress={openAdminPrompt} hitSlop={8} style={({ pressed }) => [s.adminBtn, pressed && s.pressed]}>
-              <MaterialCommunityIcons name="shield-crown-outline" size={16} color={C.greenDark} />
-            </Pressable>
           </View>
         </View>
 
@@ -952,21 +965,23 @@ export default function HomeScreen() {
           </>
         )}
 
-        <Text style={s.footer}>
-          شارك من أي تطبيق واختر «Awwad Download»
-          {engineVersion ? ` · yt-dlp ${engineVersion}` : ""} · {currentBundleLabel(Updates)}
-        </Text>
+        <Pressable onPress={handleSecretFooterTap}>
+          <Text style={s.footer}>
+            شارك من أي تطبيق واختر «Awwad Download»
+            {engineVersion ? ` · yt-dlp ${engineVersion}` : ""} · {currentBundleLabel(Updates)}
+          </Text>
+        </Pressable>
       </ScrollView>
 
-      {/* Admin PIN Modal */}
+      {/* Owner Access PIN Modal (hidden from regular users) */}
       <Modal visible={adminModalOpen} transparent animationType="fade" onRequestClose={() => setAdminModalOpen(false)}>
         <View style={s.modalBackdrop}>
           <View style={s.modalCard}>
             <View style={s.modalHeader}>
-              <MaterialCommunityIcons name="shield-crown" size={22} color={C.greenDark} />
-              <Text style={s.modalTitle}>دخول لوحة تحكم المسؤول</Text>
+              <MaterialCommunityIcons name="shield-lock-outline" size={22} color={C.greenDark} />
+              <Text style={s.modalTitle}>تحقق صاحب التطبيق</Text>
             </View>
-            <Text style={s.modalDesc}>أدخل رمز المسؤول لإدارة الإعلانات والبانرات وإعدادات البرنامج بالكامل.</Text>
+            <Text style={s.modalDesc}>أدخل رمز الوصول الخاص بك للمتابعة.</Text>
             <TextInput
               value={pinInput}
               onChangeText={(t) => {
@@ -1008,7 +1023,6 @@ const s = StyleSheet.create({
   headerRight: { flexDirection: "row-reverse", alignItems: "center", gap: 6 },
   secureBadge: { flexDirection: "row-reverse", alignItems: "center", gap: 4, paddingHorizontal: 8, paddingVertical: 5, backgroundColor: "#EAF4EE", borderRadius: 16 },
   secureText: { color: C.greenDark, fontSize: 10, fontWeight: "700" },
-  adminBtn: { width: 32, height: 32, borderRadius: 11, backgroundColor: "#EAF4EE", alignItems: "center", justifyContent: "center" },
 
   noticeBanner: { flexDirection: "row-reverse", alignItems: "center", gap: 7, backgroundColor: "#FEF3C7", borderColor: "#FCD34D", borderWidth: 1, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 7 },
   noticeBannerText: { flex: 1, color: "#92400E", fontSize: 11, fontWeight: "700", textAlign: "right" },

@@ -3,7 +3,7 @@ import { Animated, Easing, Linking, Pressable, StyleSheet, Text, View } from "re
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
-import type { AdBannerItem } from "@/shared/app-control";
+import { DEFAULT_ADVERTISER_WHATSAPP, normalizeWhatsAppDigits, type AdBannerItem } from "@/shared/app-control";
 
 type Props = {
   ads: AdBannerItem[];
@@ -63,6 +63,9 @@ export function AdBanner({ ads, placement, onPressAd }: Props) {
     (current.banners && current.banners.length > 0) ||
     !!current.flashMediaUrl;
 
+  const waPhone = current.contactPhone || (current.id === "ad-default-promo" ? DEFAULT_ADVERTISER_WHATSAPP : "");
+  const waDigits = waPhone ? normalizeWhatsAppDigits(waPhone) : "";
+
   const handlePress = () => {
     onPressAd?.(current);
     if (current.openMode === "direct" && current.targetUrl) {
@@ -70,6 +73,14 @@ export function AdBanner({ ads, placement, onPressAd }: Props) {
       return;
     }
     router.push({ pathname: "/ad-view", params: { id: current.id } } as never);
+  };
+
+  const handlePressWhatsApp = (e: { stopPropagation?: () => void }) => {
+    e.stopPropagation?.();
+    if (!waDigits) return;
+    onPressAd?.(current);
+    const msg = encodeURIComponent(`مرحبًا، أتواصل بخصوص الإعلان: ${current.title}`);
+    void Linking.openURL(`https://wa.me/${waDigits}?text=${msg}`).catch(() => undefined);
   };
 
   const thumbUri = current.imageUrl || current.banners?.[0] || "";
@@ -142,6 +153,22 @@ export function AdBanner({ ads, placement, onPressAd }: Props) {
             </View>
           )}
         </View>
+
+        {!!waDigits && (
+          <Pressable
+            onPress={handlePressWhatsApp}
+            hitSlop={4}
+            style={({ pressed }) => [s.waBar, pressed && s.pressed]}
+          >
+            <MaterialCommunityIcons name="whatsapp" size={14} color="#86EFAC" />
+            <Text style={s.waBarText} numberOfLines={1}>
+              واتساب للتواصل والإعلان: {waPhone}
+            </Text>
+            <View style={s.waChip}>
+              <Text style={s.waChipText}>مراسلة</Text>
+            </View>
+          </Pressable>
+        )}
       </Pressable>
 
       {activeAds.length > 1 && (
@@ -226,6 +253,23 @@ const s = StyleSheet.create({
     paddingVertical: 6,
   },
   ctaText: { color: "#0F463B", fontSize: 10, fontWeight: "800" },
+  waBar: {
+    marginTop: 8,
+    paddingTop: 7,
+    borderTopWidth: 1,
+    borderTopColor: "#FFFFFF24",
+    flexDirection: "row-reverse",
+    alignItems: "center",
+    gap: 6,
+  },
+  waBarText: { flex: 1, color: "#ECFDF5", fontSize: 11, fontWeight: "700", textAlign: "right" },
+  waChip: {
+    backgroundColor: "#16A34A",
+    borderRadius: 9,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  waChipText: { color: "#FFFFFF", fontSize: 10, fontWeight: "800" },
   dots: { flexDirection: "row-reverse", justifyContent: "center", gap: 5 },
   dot: { width: 5, height: 5, borderRadius: 3, backgroundColor: "#C5D5CD" },
   dotActive: { width: 14, backgroundColor: "#15866D" },

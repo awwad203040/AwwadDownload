@@ -67,6 +67,8 @@ export const AD_FLASH_STYLES: { label: string; value: AdFlashStyle }[] = [
   { label: "ثابت", value: "none" },
 ];
 
+export const DEFAULT_ADVERTISER_WHATSAPP = "002-01005352684";
+
 export const DEFAULT_APP_CONTROL_CONFIG: AppControlConfig = {
   brandName: "عواد تحميل",
   brandCaption: "تحميل مباشر من جميع المنصات",
@@ -89,8 +91,8 @@ export const DEFAULT_APP_CONTROL_CONFIG: AppControlConfig = {
   ads: [
     {
       id: "ad-default-promo",
-      title: "أعلن هنا في واجهة عواد تحميل",
-      subtitle: "اضغط لعرض الصفحة الإعلانية الكاملة (فلاش وبنرات)",
+      title: "أعلن هنا — متاجر ومؤسسات",
+      subtitle: "للدعاية والإعلان واتساب: 002-01005352684",
       ctaText: "عرض الإعلان",
       targetUrl: "",
       imageUrl: "",
@@ -100,18 +102,18 @@ export const DEFAULT_APP_CONTROL_CONFIG: AppControlConfig = {
       isActive: true,
       clicks: 0,
       fullDescription:
-        "احجز مساحتك الإعلانية الآن داخل تطبيق عواد تحميل.\n\n• شريط إعلاني ثابت أو متحرك في أعلى الواجهة الرئيسية.\n• صفحة خلفية كاملة مخصصة للإعلان تدعم البنرات المتعددة، الفلاش والفيديو الدعائي، وكوبونات الخصم.\n• أزرار تواصل مباشرة (واتساب، اتصال، ورابط الموقع) عبر لوحة تحكم المسؤول.",
+        "احجز مساحتك الإعلانية الآن للمتاجر والشركات والمؤسسات داخل تطبيق عواد تحميل.\n\n• ظهور مباشر في أعلى الواجهة الرئيسية أمام جميع المستخدمين يوميًا.\n• صفحة إعلانية خلفية متكاملة تدعم صور البنرات، الفلاش والفيديو الدعائي، وكوبونات الخصم.\n• للتواصل والحجز المباشر عبر واتساب: 002-01005352684",
       banners: [],
       flashMediaUrl: "",
       flashStyle: "pulse",
       promoCode: "",
-      advertiserName: "إدارة تطبيق عواد تحميل",
-      contactPhone: "",
+      advertiserName: "إدارة عواد تحميل للدعاية والإعلان",
+      contactPhone: DEFAULT_ADVERTISER_WHATSAPP,
       openMode: "landing",
     },
   ],
   customItems: [],
-  updatedAt: "2026-12-25T00:00:00.000Z",
+  updatedAt: "2026-12-25T12:00:00.000Z",
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -222,13 +224,33 @@ export function sanitizeCustomShortcut(raw: unknown, index = 0): CustomShortcutI
   };
 }
 
+export function normalizeWhatsAppDigits(phone: string): string {
+  const digits = phone.replace(/[^\d]/g, "");
+  if (digits.startsWith("00")) return digits.slice(2);
+  return digits;
+}
+
 export function normalizeAppControlConfig(raw: unknown): AppControlConfig {
   if (!isRecord(raw)) return { ...DEFAULT_APP_CONTROL_CONFIG };
   const rawPlatforms = isRecord(raw.enabledPlatforms) ? raw.enabledPlatforms : {};
   const rawAds = Array.isArray(raw.ads) ? raw.ads : DEFAULT_APP_CONTROL_CONFIG.ads;
-  const ads = rawAds
+  let ads = rawAds
     .map((item, idx) => sanitizeAdBanner(item, idx))
     .filter((item): item is AdBannerItem => item !== null);
+  const rawUpdatedAt = asString(raw.updatedAt, "", 64);
+  if (
+    rawUpdatedAt === "2026-12-25T00:00:00.000Z" &&
+    ads.length === 1 &&
+    ads[0]?.id === "ad-default-promo" &&
+    !ads[0].contactPhone
+  ) {
+    ads = [
+      {
+        ...DEFAULT_APP_CONTROL_CONFIG.ads[0],
+        clicks: ads[0].clicks,
+      },
+    ];
+  }
   const rawItems = Array.isArray(raw.customItems) ? raw.customItems : [];
   const customItems = rawItems
     .map((item, idx) => sanitizeCustomShortcut(item, idx))
@@ -257,6 +279,6 @@ export function normalizeAppControlConfig(raw: unknown): AppControlConfig {
     },
     ads,
     customItems,
-    updatedAt: asString(raw.updatedAt, new Date().toISOString(), 64) || new Date().toISOString(),
+    updatedAt: rawUpdatedAt || new Date().toISOString(),
   };
 }

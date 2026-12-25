@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_ADVERTISER_WHATSAPP,
   DEFAULT_APP_CONTROL_CONFIG,
   normalizeAppControlConfig,
+  normalizeWhatsAppDigits,
   sanitizeAdBanner,
   sanitizeAdMediaUri,
   sanitizeCustomShortcut,
@@ -101,5 +103,15 @@ describe("shared/app-control sanitizers", () => {
 
   it("falls back to default config on invalid payload", () => {
     expect(normalizeAppControlConfig(null)).toEqual(DEFAULT_APP_CONTROL_CONFIG);
+  });
+
+  it("normalizes 002-01005352684 WhatsApp digits and upgrades untouched default promo", () => {
+    expect(normalizeWhatsAppDigits(DEFAULT_ADVERTISER_WHATSAPP)).toBe("201005352684");
+    const migrated = normalizeAppControlConfig({
+      updatedAt: "2026-12-25T00:00:00.000Z",
+      ads: [{ id: "ad-default-promo", title: "أعلن هنا", clicks: 3 }],
+    });
+    expect(migrated.ads[0]?.contactPhone).toBe("002-01005352684");
+    expect(migrated.ads[0]?.clicks).toBe(3);
   });
 });

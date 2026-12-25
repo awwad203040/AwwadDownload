@@ -231,7 +231,17 @@ const ADMIN_WEB_HTML = `<!doctype html>
       <label>رقم التواصل / واتساب (اختياري)</label><input id="adPhone" placeholder="+9665..." />
       <label>نص الزر</label><input id="adCta" placeholder="عرض الإعلان / افتح العرض" />
       <label>رابط الإعلان</label><input id="adUrl" placeholder="https://..." />
+      <label>رفع صورة / بنر من الجهاز (للمتاجر والمؤسسات)</label>
+      <div class="row">
+        <input type="file" id="adBannerFile" accept="image/*" style="max-width:300px" />
+        <button type="button" class="secondary" onclick="uploadMedia('adBannerFile','adBanners',true)">رفع وإضافة للبنرات</button>
+      </div>
       <label>روابط صور البنرات (سطر لكل رابط)</label><textarea id="adBanners" rows="2" placeholder="https://.../banner1.jpg&#10;https://.../banner2.jpg"></textarea>
+      <label>رفع فلاش / فيديو أو GIF من الجهاز</label>
+      <div class="row">
+        <input type="file" id="adFlashFile" accept="video/*,image/gif,image/webp" style="max-width:300px" />
+        <button type="button" class="secondary" onclick="uploadMedia('adFlashFile','adFlash',false)">رفع ملف الفلاش</button>
+      </div>
       <label>رابط الفلاش / الفيديو الدعائي أو GIF (اختياري)</label><input id="adFlash" placeholder="https://.../promo.mp4 أو .gif" />
       <div class="row" style="margin-top:8px">
         <select id="adColor" style="max-width:160px">
@@ -295,6 +305,32 @@ function render() {
     '<button class="danger" onclick="deleteAd(' + i + ')">حذف</button></div></div>'
   ).join("");
 }
+async function uploadMedia(inputId, targetId, append) {
+  const input = document.getElementById(inputId);
+  const file = input.files && input.files[0];
+  if (!file) return alert("اختر ملفًا أولًا");
+  const reader = new FileReader();
+  reader.onload = async () => {
+    const resStr = String(reader.result || "");
+    const base64 = resStr.includes(",") ? resStr.split(",")[1] : resStr;
+    const r = await fetch("/api/admin/upload-media", {
+      method: "POST",
+      headers: {"Content-Type":"application/json", "Authorization": "Bearer " + token},
+      body: JSON.stringify({ filename: file.name, mimeType: file.type, dataBase64: base64 })
+    });
+    if (!r.ok) return alert("تعذر رفع الملف");
+    const data = await r.json();
+    const target = document.getElementById(targetId);
+    if (append) {
+      target.value = (target.value.trim() ? target.value.trim() + "\\n" : "") + data.url;
+    } else {
+      target.value = data.url;
+    }
+    input.value = "";
+    alert("تم رفع الملف بنجاح ✓");
+  };
+  reader.readAsDataURL(file);
+}
 async function saveAll() {
   state.brandName = document.getElementById("brandName").value;
   state.brandCaption = document.getElementById("brandCaption").value;
@@ -346,6 +382,20 @@ async function deleteAd(i) { state.ads.splice(i, 1); await saveAll(); }
 </script>
 </body>
 </html>`;
+
+const MEDIA_DIR = path.join(DATA_DIR, "ad-media");
+const ALLOWED_MEDIA_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".m4v", ".webm"]);
+const MEDIA_MIME_MAP: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".m4v": "video/mp4",
+  ".webm": "video/webm",
+};
 
 export function registerAdminControlRoutes(app: Express): void {
   app.get("/api/app-config", async (_req: Request, res: Response) => {
@@ -399,6 +449,52 @@ export function registerAdminControlRoutes(app: Express): void {
       config: normalizeAppControlConfig(req.body),
     });
     res.json(saved.config);
+  });
+
+  app.post("/api/admin/upload-media", async (req: Request, res: Response) => {
+    const state = await getAdminStoredState();
+    if (!(await isAuthorizedRequest(req, state))) {
+      res.status(401).json({ error: "غير مصرح" });
+      return;
+    }
+    const rawName = typeof req.body?.filename === "string" ? req.body.filename : "banner.jpg";
+    const dataBase64 = typeof req.body?.dataBase64 === "string" ? req.body.dataBase64.trim() : "";
+    if (!dataBase64) {
+      res.status(400).json({ error: "لا توجد بيانات للملف" });
+      return;
+    }
+    const extRaw = path.extname(rawName).toLowerCase();
+    const ext = ALLOWED_MEDIA_EXTS.has(extRaw) ? extRaw : ".jpg";
+    const buf = Buffer.from(dataBase64.replace(/^data:[^;]+;base64,/, ""), "base64");
+    if (buf.length === 0 || buf.length > 18 * 1024 * 1024) {
+      res.status(400).json({ error: "حجم الملف يجب أن يكون أقل من 18 ميجابايت" });
+      return;
+    }
+    await fs.mkdir(MEDIA_DIR, { recursive: true });
+    const fileId = `banner-${Date.now().toString(36)}-${crypto.randomBytes(4).toString("hex")}${ext}`;
+    await fs.writeFile(path.join(MEDIA_DIR, fileId), buf);
+    const proto = (req.header("x-forwarded-proto") || req.protocol || "https").split(",")[0].trim();
+    const host = (req.header("x-forwarded-host") || req.get("host") || "").split(",")[0].trim();
+    const url = host ? `${proto}://${host}/ad-media/${fileId}` : `/ad-media/${fileId}`;
+    res.json({ ok: true, url, filename: fileId });
+  });
+
+  app.get("/ad-media/:filename", async (req: Request, res: Response) => {
+    const name = path.basename(req.params.filename || "");
+    if (!/^[a-zA-Z0-9._-]+$/.test(name)) {
+      res.status(400).end();
+      return;
+    }
+    const filePath = path.join(MEDIA_DIR, name);
+    try {
+      const data = await fs.readFile(filePath);
+      const ext = path.extname(name).toLowerCase();
+      res.setHeader("Content-Type", MEDIA_MIME_MAP[ext] || "application/octet-stream");
+      res.setHeader("Cache-Control", "public, max-age=31536000");
+      res.send(data);
+    } catch {
+      res.status(404).end();
+    }
   });
 
   app.put("/api/admin/pin", async (req: Request, res: Response) => {
