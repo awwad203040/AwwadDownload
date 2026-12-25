@@ -1,0 +1,13 @@
+{
+  "name": "awwad-download-cloud-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/server.mjs",
+  "scripts": {
+    "start": "node dist/server.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

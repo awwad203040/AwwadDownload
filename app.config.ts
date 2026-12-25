@@ -64,9 +64,15 @@ const publicRuntime = {
   adminEdition: isAdminEdition,
 };
 
-const updatesBaseUrl = (
-  process.env.EXPO_PUBLIC_API_BASE_URL ?? "https://awadload-4jtptf7c.manus.space"
-).replace(/\/+$/, "");
+const CLOUD_RUN_API_BASE_URL =
+  "https://awwad-download-api-546679920648.europe-west2.run.app";
+
+// Keep Users APK pointing to the existing OTA endpoint so installed Users builds
+// preserve their runtimeVersion fingerprint and auto-update to Cloud Run ad sync
+// without requiring a reinstall. Admin APK uses Cloud Run directly for OTA updates.
+const updatesBaseUrl = isAdminEdition
+  ? CLOUD_RUN_API_BASE_URL
+  : (process.env.EXPO_PUBLIC_API_BASE_URL ?? "https://awadload-4jtptf7c.manus.space").replace(/\/+$/, "");
 
 const config: ExpoConfig = {
   name: env.appName,

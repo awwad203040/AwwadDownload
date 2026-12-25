@@ -1,0 +1,6 @@
+.git/
+src/
+.env*
+*.map
+*.tsbuildinfo
+*.log

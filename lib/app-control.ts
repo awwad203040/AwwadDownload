@@ -1,11 +1,24 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as FileSystem from "expo-file-system/legacy";
-import { getApiBaseUrl } from "@/constants/oauth";
 import {
   DEFAULT_APP_CONTROL_CONFIG,
   normalizeAppControlConfig,
   type AppControlConfig,
 } from "@/shared/app-control";
+
+/**
+ * Live persistent backend hosted on Google Cloud Run + Firestore.
+ * Kept separate from EXPO_PUBLIC_API_BASE_URL so existing installed Users APKs
+ * preserve their expo-updates runtimeVersion fingerprint and receive this switch
+ * automatically via OTA without requiring a reinstall.
+ */
+export const LIVE_CONTROL_API_BASE_URL =
+  "https://awwad-download-api-546679920648.europe-west2.run.app";
+
+export function getControlApiBaseUrl(): string {
+  const override = process.env.EXPO_PUBLIC_CONTROL_API_URL?.trim();
+  return (override || LIVE_CONTROL_API_BASE_URL).replace(/\/+$/, "");
+}
 
 const CONTROL_STORAGE_KEY = "awadload.control-config.v1";
 const ADMIN_PIN_STORAGE_KEY = "awadload.admin-pin.v1";
@@ -81,7 +94,7 @@ export async function loadAppControlConfig(): Promise<AppControlConfig> {
 }
 
 export async function fetchRemoteAppControlConfig(): Promise<AppControlConfig> {
-  const baseUrl = getApiBaseUrl();
+  const baseUrl = getControlApiBaseUrl();
   if (!baseUrl) {
     notifySyncStatus("offline");
     return currentConfig;
@@ -89,7 +102,7 @@ export async function fetchRemoteAppControlConfig(): Promise<AppControlConfig> {
 
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 10000);
     const sep = baseUrl.includes("?") ? "&" : "?";
     const res = await fetch(`${baseUrl}/api/app-config${sep}_t=${Date.now()}`, {
       method: "GET",
@@ -134,11 +147,11 @@ export async function verifyAdminPin(pinInput: string): Promise<{ ok: boolean; t
   const trimmed = pinInput.trim();
   if (!trimmed) return { ok: false };
 
-  const baseUrl = getApiBaseUrl();
+  const baseUrl = getControlApiBaseUrl();
   if (baseUrl) {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4000);
+      const timer = setTimeout(() => controller.abort(), 10000);
       const res = await fetch(`${baseUrl}/api/admin/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -182,7 +195,7 @@ export async function saveAdminControlConfig(
   await AsyncStorage.setItem(CONTROL_STORAGE_KEY, JSON.stringify(normalized));
   notify(normalized);
 
-  const baseUrl = getApiBaseUrl();
+  const baseUrl = getControlApiBaseUrl();
   if (!baseUrl) {
     return { config: normalized, syncedRemote: false };
   }
@@ -191,7 +204,7 @@ export async function saveAdminControlConfig(
     const token = await AsyncStorage.getItem(ADMIN_TOKEN_STORAGE_KEY).catch(() => null);
     const pin = adminPin || (await getStoredAdminPin());
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 12000);
     const res = await fetch(`${baseUrl}/api/admin/state`, {
       method: "PUT",
       headers: {
@@ -230,7 +243,7 @@ export async function changeAdminPin(currentPin: string, newPin: string): Promis
   }
 
   await AsyncStorage.setItem(ADMIN_PIN_STORAGE_KEY, cleanNew);
-  const baseUrl = getApiBaseUrl();
+  const baseUrl = getControlApiBaseUrl();
   if (!baseUrl) return { ok: true, syncedRemote: false };
 
   try {
@@ -264,7 +277,7 @@ export async function trackAdClick(adId: string): Promise<void> {
   notify(next);
   await AsyncStorage.setItem(CONTROL_STORAGE_KEY, JSON.stringify(next)).catch(() => undefined);
 
-  const baseUrl = getApiBaseUrl();
+  const baseUrl = getControlApiBaseUrl();
   if (!baseUrl) return;
   try {
     await fetch(`${baseUrl}/api/ad-click/${encodeURIComponent(adId)}`, { method: "POST" });
@@ -303,14 +316,14 @@ export async function uploadAdMediaFile(
     }
   }
 
-  const baseUrl = getApiBaseUrl();
+  const baseUrl = getControlApiBaseUrl();
   if (!baseUrl) {
     return { url: localUri, uploadedRemote: false };
   }
 
   try {
     const info = await FileSystem.getInfoAsync(localUri);
-    if (info.exists && typeof info.size === "number" && info.size > 16 * 1024 * 1024) {
+    if (info.exists && typeof info.size === "number" && info.size > 8 * 1024 * 1024) {
       return { url: localUri, uploadedRemote: false };
     }
     const dataBase64 = await FileSystem.readAsStringAsync(localUri, {
@@ -319,7 +332,7 @@ export async function uploadAdMediaFile(
     const token = await AsyncStorage.getItem(ADMIN_TOKEN_STORAGE_KEY).catch(() => null);
     const pin = await getStoredAdminPin();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
+    const timer = setTimeout(() => controller.abort(), 30000);
     const res = await fetch(`${baseUrl}/api/admin/upload-media`, {
       method: "POST",
       headers: {

@@ -203,4 +203,6 @@ jobs:
           files: release-bundle/*
           body: |
             Standalone Users APK (`AwwadDownload-v${{ github.run_number }}.apk`) and Dedicated Admin APK (`AwwadDownload-Admin-v${{ github.run_number }}.apk`) built from commit ${{ github.sha }}.
-            Default API: https://awadload-4jtptf7c.manus.space.
+            Live Ads & Control Backend (Cloud Run + Firestore): https://awwad-download-api-546679920648.europe-west2.run.app
+            Web Admin Panel: https://awwad-download-api-546679920648.europe-west2.run.app/admin
+            Users OTA Bridge: https://awadload-4jtptf7c.manus.space/api/updates | Admin OTA: https://awwad-download-api-546679920648.europe-west2.run.app/api/updates
