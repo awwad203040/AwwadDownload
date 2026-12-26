@@ -359,3 +359,184 @@ export async function uploadAdMediaFile(
 
   return { url: localUri, uploadedRemote: false };
 }
+
+export async function uploadPublicAdMedia(
+  sourceUri: string,
+  filename?: string,
+): Promise<{ url: string; error?: string }> {
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const info = await FileSystem.getInfoAsync(sourceUri);
+    if (info.exists && typeof info.size === "number" && info.size > 8 * 1024 * 1024) {
+      return { url: "", error: "حجم الملف يجب أن يكون أقل من 8 ميجابايت." };
+    }
+    const dataBase64 = await FileSystem.readAsStringAsync(sourceUri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+    const res = await fetch(`${baseUrl}/api/ads/upload-media`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: filename || sourceUri.split("/").pop() || "banner.jpg",
+        dataBase64,
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const data = (await res.json()) as { ok?: boolean; url?: string; error?: string };
+    if (res.ok && data.url) {
+      return { url: data.url };
+    }
+    return { url: "", error: data.error || "تعذّر رفع الملف إلى السيرفر." };
+  } catch {
+    return { url: "", error: "تعذّر الاتصال بالسيرفر لرفع الملف. تأكد من الإنترنت وحاول مجددًا." };
+  }
+}
+
+export type SubmitAdPayload = {
+  adType: "text" | "banner" | "image" | "video";
+  title: string;
+  subtitle: string;
+  fullDescription: string;
+  advertiserName: string;
+  contactPhone: string;
+  targetUrl: string;
+  promoCode: string;
+  accentColor: string;
+  banners: string[];
+  flashMediaUrl: string;
+  requestedDays: number;
+};
+
+export async function submitUserAdRequest(
+  payload: SubmitAdPayload,
+): Promise<{
+  ok: boolean;
+  submission?: import("@/shared/app-control").AdSubmissionItem;
+  error?: string;
+}> {
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    const res = await fetch(`${baseUrl}/api/ads/submit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const data = (await res.json()) as {
+      ok?: boolean;
+      submission?: import("@/shared/app-control").AdSubmissionItem;
+      error?: string;
+    };
+    if (res.ok && data.ok && data.submission) {
+      return { ok: true, submission: data.submission };
+    }
+    return { ok: false, error: data.error || "تعذّر إرسال طلب الإعلان." };
+  } catch {
+    return { ok: false, error: "تعذّر الاتصال بالسيرفر. تأكد من الإنترنت وحاول مجددًا." };
+  }
+}
+
+export async function fetchPendingAdSubmissions(): Promise<{
+  ok: boolean;
+  submissions: import("@/shared/app-control").AdSubmissionItem[];
+}> {
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const token = await AsyncStorage.getItem(ADMIN_TOKEN_STORAGE_KEY).catch(() => null);
+    const pin = await getStoredAdminPin();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const res = await fetch(`${baseUrl}/api/admin/submissions?_t=${Date.now()}`, {
+      headers: {
+        Accept: "application/json",
+        "Cache-Control": "no-cache",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        "x-admin-pin": pin,
+      },
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return { ok: false, submissions: [] };
+    const data = (await res.json()) as {
+      ok?: boolean;
+      submissions?: import("@/shared/app-control").AdSubmissionItem[];
+    };
+    return { ok: true, submissions: Array.isArray(data.submissions) ? data.submissions : [] };
+  } catch {
+    return { ok: false, submissions: [] };
+  }
+}
+
+export async function approveAdSubmission(
+  submissionId: string,
+  overrides: Record<string, unknown>,
+): Promise<{ ok: boolean; config?: AppControlConfig; error?: string }> {
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const token = await AsyncStorage.getItem(ADMIN_TOKEN_STORAGE_KEY).catch(() => null);
+    const pin = await getStoredAdminPin();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    const res = await fetch(
+      `${baseUrl}/api/admin/submissions/${encodeURIComponent(submissionId)}/approve`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          "x-admin-pin": pin,
+        },
+        body: JSON.stringify(overrides),
+        signal: controller.signal,
+      },
+    );
+    clearTimeout(timer);
+    const data = (await res.json()) as { ok?: boolean; config?: unknown; error?: string };
+    if (res.ok && data.ok && data.config) {
+      const normalized = normalizeAppControlConfig(data.config);
+      await AsyncStorage.setItem(CONTROL_STORAGE_KEY, JSON.stringify(normalized)).catch(() => undefined);
+      notify(normalized);
+      notifySyncStatus("online");
+      return { ok: true, config: normalized };
+    }
+    return { ok: false, error: data.error || "تعذّر الموافقة على الطلب." };
+  } catch {
+    return { ok: false, error: "تعذّر الاتصال بالسيرفر للموافقة على الإعلان." };
+  }
+}
+
+export async function deleteAdSubmission(
+  submissionId: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const token = await AsyncStorage.getItem(ADMIN_TOKEN_STORAGE_KEY).catch(() => null);
+    const pin = await getStoredAdminPin();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const res = await fetch(
+      `${baseUrl}/api/admin/submissions/${encodeURIComponent(submissionId)}`,
+      {
+        method: "DELETE",
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          "x-admin-pin": pin,
+        },
+        signal: controller.signal,
+      },
+    );
+    clearTimeout(timer);
+    if (res.ok) return { ok: true };
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    return { ok: false, error: data.error || "تعذّر حذف الطلب." };
+  } catch {
+    return { ok: false, error: "تعذّر الاتصال بالسيرفر لحذف الطلب." };
+  }
+}

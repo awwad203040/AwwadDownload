@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildWhatsAppSubmissionMessage,
+  computeExpiresAtIso,
   DEFAULT_ADVERTISER_WHATSAPP,
   DEFAULT_APP_CONTROL_CONFIG,
+  isAdCurrentlyVisible,
   normalizeAppControlConfig,
   normalizeWhatsAppDigits,
+  remainingAdTimeLabel,
   sanitizeAdBanner,
   sanitizeAdMediaUri,
+  sanitizeAdSubmission,
   sanitizeCustomShortcut,
   sanitizeHttpUrl,
 } from "../shared/app-control";
@@ -113,5 +118,41 @@ describe("shared/app-control sanitizers", () => {
     });
     expect(migrated.ads[0]?.contactPhone).toBe("002-01005352684");
     expect(migrated.ads[0]?.clicks).toBe(3);
+  });
+
+  it("handles user ad submissions, duration expiry, and WhatsApp message formatting", () => {
+    const now = Date.parse("2026-12-26T12:00:00.000Z");
+    const expiresIn7 = computeExpiresAtIso(7, now);
+    const activeAd = sanitizeAdBanner({
+      id: "ad-exp-1",
+      title: "إعلان أسبوعي",
+      adType: "video",
+      durationDays: 7,
+      startsAt: new Date(now).toISOString(),
+      expiresAt: expiresIn7,
+    });
+    expect(activeAd?.adType).toBe("video");
+    expect(activeAd?.durationDays).toBe(7);
+    expect(isAdCurrentlyVisible(activeAd!, now + 2 * 86_400_000)).toBe(true);
+    expect(isAdCurrentlyVisible(activeAd!, now + 8 * 86_400_000)).toBe(false);
+    expect(remainingAdTimeLabel(expiresIn7, now + 8 * 86_400_000)).toBe("منتهي الصلاحية");
+    expect(remainingAdTimeLabel(expiresIn7, now)).toBe("متبقي 7 أيام");
+
+    const sub = sanitizeAdSubmission({
+      id: "REQ-TEST-1",
+      adType: "banner",
+      title: "خصم المتجر",
+      requestedDays: 14,
+      banners: ["https://example.com/b.jpg", "javascript:bad"],
+      status: "approved", // user input must never break sanitizer defaults
+      advertiserName: "متجر النور",
+      contactPhone: "01005352684",
+    });
+    expect(sub?.banners).toEqual(["https://example.com/b.jpg"]);
+    expect(sub?.requestedDays).toBe(14);
+    const waMsg = buildWhatsAppSubmissionMessage(sub!);
+    expect(waMsg).toContain("REQ-TEST-1");
+    expect(waMsg).toContain("أسبوعان");
+    expect(waMsg).toContain("بنر إعلاني");
   });
 });

@@ -2,6 +2,8 @@ export type SupportedPlatformKey = "YouTube" | "TikTok" | "Instagram" | "Faceboo
 
 export type AdFlashStyle = "pulse" | "neon" | "ticker" | "none";
 export type AdOpenMode = "landing" | "direct";
+export type AdContentType = "text" | "banner" | "image" | "video";
+export type AdSubmissionStatus = "pending" | "approved" | "rejected";
 
 export type AdBannerItem = {
   id: string;
@@ -23,6 +25,28 @@ export type AdBannerItem = {
   advertiserName: string;
   contactPhone: string;
   openMode: AdOpenMode;
+  adType?: AdContentType;
+  durationDays?: number | null;
+  startsAt?: string;
+  expiresAt?: string;
+};
+
+export type AdSubmissionItem = {
+  id: string;
+  adType: AdContentType;
+  title: string;
+  subtitle: string;
+  fullDescription: string;
+  advertiserName: string;
+  contactPhone: string;
+  targetUrl: string;
+  promoCode: string;
+  accentColor: string;
+  banners: string[];
+  flashMediaUrl: string;
+  requestedDays: number;
+  status: AdSubmissionStatus;
+  createdAt: string;
 };
 
 export type CustomShortcutItem = {
@@ -65,6 +89,21 @@ export const AD_FLASH_STYLES: { label: string; value: AdFlashStyle }[] = [
   { label: "نيون متوهج", value: "neon" },
   { label: "شريط متحرك", value: "ticker" },
   { label: "ثابت", value: "none" },
+];
+
+export const AD_CONTENT_TYPES: { label: string; value: AdContentType; icon: string }[] = [
+  { label: "إعلان نصي", value: "text", icon: "text-box-outline" },
+  { label: "بنر إعلاني", value: "banner", icon: "image-size-select-large" },
+  { label: "صورة", value: "image", icon: "image-outline" },
+  { label: "فيديو", value: "video", icon: "video-outline" },
+];
+
+export const AD_DURATION_PRESETS: { label: string; days: number }[] = [
+  { label: "يوم", days: 1 },
+  { label: "يومان", days: 2 },
+  { label: "أسبوع", days: 7 },
+  { label: "أسبوعان", days: 14 },
+  { label: "شهر", days: 30 },
 ];
 
 export const DEFAULT_ADVERTISER_WHATSAPP = "002-01005352684";
@@ -167,6 +206,74 @@ function sanitizeOpenMode(raw: unknown): AdOpenMode {
   return raw === "direct" ? "direct" : "landing";
 }
 
+function sanitizeAdContentType(raw: unknown): AdContentType {
+  if (raw === "text" || raw === "banner" || raw === "image" || raw === "video") return raw;
+  return "banner";
+}
+
+export function clampDurationDays(raw: unknown, fallback = 7): number {
+  const num = typeof raw === "number" ? raw : typeof raw === "string" ? Number.parseInt(raw, 10) : NaN;
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  return Math.max(1, Math.min(365, Math.round(num)));
+}
+
+export function formatDurationDaysLabel(days: number | null | undefined): string {
+  if (!days || !Number.isFinite(days) || days <= 0) return "دائم";
+  const d = Math.round(days);
+  if (d === 1) return "يوم واحد";
+  if (d === 2) return "يومان";
+  if (d === 7) return "أسبوع (7 أيام)";
+  if (d === 14) return "أسبوعان (14 يومًا)";
+  if (d === 30) return "شهر (30 يومًا)";
+  if (d >= 3 && d <= 10) return `${d} أيام`;
+  return `${d} يومًا`;
+}
+
+export function adContentTypeLabel(type: AdContentType | undefined): string {
+  switch (type) {
+    case "text": return "إعلان نصي";
+    case "image": return "صورة";
+    case "video": return "فيديو";
+    default: return "بنر إعلاني";
+  }
+}
+
+export function computeExpiresAtIso(durationDays: number | null | undefined, fromMs = Date.now()): string {
+  if (!durationDays || !Number.isFinite(durationDays) || durationDays <= 0) return "";
+  return new Date(fromMs + Math.round(durationDays) * 24 * 60 * 60 * 1000).toISOString();
+}
+
+export function isAdCurrentlyVisible(ad: AdBannerItem, nowMs = Date.now()): boolean {
+  if (!ad.isActive) return false;
+  if (!ad.expiresAt) return true;
+  const expiryMs = Date.parse(ad.expiresAt);
+  if (!Number.isFinite(expiryMs)) return true;
+  return expiryMs > nowMs;
+}
+
+export function remainingAdTimeLabel(expiresAt?: string, nowMs = Date.now()): string {
+  if (!expiresAt) return "دائم";
+  const expiryMs = Date.parse(expiresAt);
+  if (!Number.isFinite(expiryMs)) return "دائم";
+  const diffMs = expiryMs - nowMs;
+  if (diffMs <= 0) return "منتهي الصلاحية";
+  const hours = Math.ceil(diffMs / (60 * 60 * 1000));
+  if (hours < 24) return hours <= 1 ? "أقل من ساعة" : `متبقي ${hours} ساعة`;
+  const days = Math.ceil(diffMs / (24 * 60 * 60 * 1000));
+  if (days === 1) return "متبقي يوم";
+  if (days === 2) return "متبقي يومان";
+  if (days >= 3 && days <= 10) return `متبقي ${days} أيام`;
+  return `متبقي ${days} يومًا`;
+}
+
+function sanitizeIsoString(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : "";
+}
+
 function sanitizePhone(raw: unknown): string {
   if (typeof raw !== "string") return "";
   return raw.replace(/[^0-9+\-\s()]/g, "").trim().slice(0, 32);
@@ -182,6 +289,13 @@ export function sanitizeAdBanner(raw: unknown, index = 0): AdBannerItem | null {
     new Set(rawBanners.map((b) => sanitizeAdMediaUri(b)).filter(Boolean)),
   ).slice(0, 10);
   const imageUrl = sanitizeAdMediaUri(raw.imageUrl) || banners[0] || "";
+  const durationDays =
+    typeof raw.durationDays === "number" && Number.isFinite(raw.durationDays) && raw.durationDays > 0
+      ? Math.max(1, Math.min(365, Math.round(raw.durationDays)))
+      : null;
+  const startsAt = sanitizeIsoString(raw.startsAt);
+  const expiresAt = sanitizeIsoString(raw.expiresAt);
+  const adType = raw.adType ? sanitizeAdContentType(raw.adType) : undefined;
   return {
     id,
     title,
@@ -206,7 +320,62 @@ export function sanitizeAdBanner(raw: unknown, index = 0): AdBannerItem | null {
     advertiserName: asString(raw.advertiserName, "", 80),
     contactPhone: sanitizePhone(raw.contactPhone),
     openMode: sanitizeOpenMode(raw.openMode),
+    ...(adType ? { adType } : {}),
+    ...(durationDays ? { durationDays } : {}),
+    ...(startsAt ? { startsAt } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
   };
+}
+
+export function sanitizeAdSubmission(raw: unknown): AdSubmissionItem | null {
+  if (!isRecord(raw)) return null;
+  const title = asString(raw.title, "", 120);
+  if (!title) return null;
+  const id = asString(raw.id, "", 64).replace(/[^a-zA-Z0-9_-]/g, "") || `req-${Date.now().toString(36)}`;
+  const rawBanners = Array.isArray(raw.banners) ? raw.banners : [];
+  const banners = Array.from(
+    new Set(rawBanners.map((b) => sanitizeHttpUrl(b)).filter(Boolean)),
+  ).slice(0, 6);
+  const flashMediaUrl = sanitizeHttpUrl(raw.flashMediaUrl);
+  const status: AdSubmissionStatus =
+    raw.status === "approved" || raw.status === "rejected" ? raw.status : "pending";
+  return {
+    id,
+    adType: sanitizeAdContentType(raw.adType),
+    title,
+    subtitle: asString(raw.subtitle, "", 180),
+    fullDescription: asString(raw.fullDescription, "", 2000),
+    advertiserName: asString(raw.advertiserName, "", 80),
+    contactPhone: sanitizePhone(raw.contactPhone),
+    targetUrl: sanitizeHttpUrl(raw.targetUrl),
+    promoCode: asString(raw.promoCode, "", 40),
+    accentColor: /^#[0-9A-Fa-f]{6}$/.test(String(raw.accentColor || ""))
+      ? String(raw.accentColor)
+      : "#0F5C4E",
+    banners,
+    flashMediaUrl,
+    requestedDays: clampDurationDays(raw.requestedDays, 7),
+    status,
+    createdAt: sanitizeIsoString(raw.createdAt) || new Date().toISOString(),
+  };
+}
+
+export function buildWhatsAppSubmissionMessage(sub: Pick<
+  AdSubmissionItem,
+  "id" | "adType" | "title" | "advertiserName" | "contactPhone" | "requestedDays" | "targetUrl"
+>): string {
+  const lines = [
+    "مرحبًا إدارة تطبيق عواد تحميل، أرغب في الموافقة على نشر إعلاني:",
+    `• رقم الطلب: ${sub.id}`,
+    `• نوع الإعلان: ${adContentTypeLabel(sub.adType)}`,
+    `• العنوان: ${sub.title}`,
+    sub.advertiserName ? `• المعلن: ${sub.advertiserName}` : "",
+    sub.contactPhone ? `• رقم التواصل: ${sub.contactPhone}` : "",
+    `• المدة المطلوبة: ${formatDurationDaysLabel(sub.requestedDays)}`,
+    sub.targetUrl ? `• الرابط: ${sub.targetUrl}` : "",
+    "بانتظار مراجعتكم وموافقتكم لتفعيل الإعلان.",
+  ].filter(Boolean);
+  return lines.join("\n");
 }
 
 export function sanitizeCustomShortcut(raw: unknown, index = 0): CustomShortcutItem | null {

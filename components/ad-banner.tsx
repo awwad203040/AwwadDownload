@@ -3,18 +3,24 @@ import { Animated, Easing, Linking, Pressable, StyleSheet, Text, View } from "re
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
-import { DEFAULT_ADVERTISER_WHATSAPP, normalizeWhatsAppDigits, type AdBannerItem } from "@/shared/app-control";
+import {
+  DEFAULT_ADVERTISER_WHATSAPP,
+  isAdCurrentlyVisible,
+  normalizeWhatsAppDigits,
+  type AdBannerItem,
+} from "@/shared/app-control";
 
 type Props = {
   ads: AdBannerItem[];
   placement: "top" | "bottom";
   onPressAd?: (ad: AdBannerItem) => void;
+  showSubmitButton?: boolean;
 };
 
-export function AdBanner({ ads, placement, onPressAd }: Props) {
+export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }: Props) {
   const router = useRouter();
   const activeAds = useMemo(
-    () => ads.filter((ad) => ad.isActive && ad.placement === placement),
+    () => ads.filter((ad) => isAdCurrentlyVisible(ad) && ad.placement === placement),
     [ads, placement],
   );
   const [index, setIndex] = useState(0);
@@ -55,7 +61,21 @@ export function AdBanner({ ads, placement, onPressAd }: Props) {
     return () => loop.stop();
   }, [current, flashAnim]);
 
-  if (!current) return null;
+  if (!current) {
+    if (!showSubmitButton) return null;
+    return (
+      <View style={s.wrap}>
+        <Pressable
+          onPress={() => router.push("/submit-ad" as never)}
+          style={({ pressed }) => [s.submitAdBtn, pressed && s.pressed]}
+        >
+          <MaterialCommunityIcons name="bullhorn-outline" size={16} color="#0F6656" />
+          <Text style={s.submitAdBtnText}>أضف إعلانك هنا (نص / بنر / صورة / فيديو)</Text>
+          <MaterialCommunityIcons name="chevron-left" size={16} color="#0F6656" />
+        </Pressable>
+      </View>
+    );
+  }
 
   const hasBackPageContent =
     current.openMode !== "direct" ||
@@ -187,6 +207,17 @@ export function AdBanner({ ads, placement, onPressAd }: Props) {
           ))}
         </View>
       )}
+
+      {showSubmitButton && (
+        <Pressable
+          onPress={() => router.push("/submit-ad" as never)}
+          style={({ pressed }) => [s.submitAdBtn, pressed && s.pressed]}
+        >
+          <MaterialCommunityIcons name="plus-circle-outline" size={16} color="#0F6656" />
+          <Text style={s.submitAdBtnText}>أضف إعلانك هنا (نص / بنر / صورة / فيديو)</Text>
+          <MaterialCommunityIcons name="chevron-left" size={16} color="#0F6656" />
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -290,4 +321,23 @@ const s = StyleSheet.create({
   dots: { flexDirection: "row-reverse", justifyContent: "center", gap: 6 },
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: "#C5D5CD" },
   dotActive: { width: 18, backgroundColor: "#15866D" },
+  submitAdBtn: {
+    flexDirection: "row-reverse",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    backgroundColor: "#E8F5EF",
+    borderWidth: 1,
+    borderColor: "#B7DFCE",
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  submitAdBtnText: {
+    flex: 1,
+    color: "#0F6656",
+    fontSize: 11.5,
+    fontWeight: "800",
+    textAlign: "center",
+  },
 });

@@ -684,6 +684,7 @@ export default function HomeScreen() {
           <AdBanner
             ads={controlConfig.ads}
             placement="top"
+            showSubmitButton
             onPressAd={(ad) => void trackAdClick(ad.id)}
           />
         )}

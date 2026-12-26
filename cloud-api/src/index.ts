@@ -2,8 +2,16 @@ import crypto from "node:crypto";
 import http from "node:http";
 import path from "node:path";
 import {
+  adContentTypeLabel,
+  clampDurationDays,
+  computeExpiresAtIso,
   DEFAULT_APP_CONTROL_CONFIG,
+  isAdCurrentlyVisible,
   normalizeAppControlConfig,
+  sanitizeAdBanner,
+  sanitizeAdSubmission,
+  type AdBannerItem,
+  type AdSubmissionItem,
   type AppControlConfig,
 } from "../../shared/app-control";
 import {
@@ -110,6 +118,88 @@ async function firestoreSet(docPath: string, fields: FirestoreFields): Promise<v
     const text = await res.text().catch(() => "");
     throw new Error(`Firestore PATCH ${docPath} failed: ${res.status} ${text.slice(0, 200)}`);
   }
+}
+
+async function firestoreList(collectionPath: string): Promise<Array<{ name: string; fields: FirestoreFields }>> {
+  const token = await getGcpAccessToken();
+  const res = await fetch(`${firestoreDocUrl(collectionPath)}?pageSize=100`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (res.status === 404) return [];
+  if (!res.ok) throw new Error(`Firestore LIST ${collectionPath} failed: ${res.status}`);
+  const data = (await res.json()) as { documents?: Array<{ name: string; fields?: FirestoreFields }> };
+  return (data.documents || []).map((d) => ({ name: d.name, fields: d.fields ?? {} }));
+}
+
+async function firestoreDelete(docPath: string): Promise<void> {
+  const token = await getGcpAccessToken();
+  const res = await fetch(firestoreDocUrl(docPath), {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok && res.status !== 404) {
+    throw new Error(`Firestore DELETE ${docPath} failed: ${res.status}`);
+  }
+}
+
+const rateBuckets = new Map<string, number[]>();
+
+function isRateLimited(req: http.IncomingMessage, bucket: string, maxRequests: number, windowMs: number): boolean {
+  const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "anon").split(",")[0].trim();
+  const key = `${bucket}:${ip}`;
+  const now = Date.now();
+  const timestamps = (rateBuckets.get(key) || []).filter((t) => now - t < windowMs);
+  if (timestamps.length >= maxRequests) {
+    rateBuckets.set(key, timestamps);
+    return true;
+  }
+  timestamps.push(now);
+  rateBuckets.set(key, timestamps);
+  if (rateBuckets.size > 500) {
+    const oldest = rateBuckets.keys().next().value;
+    if (oldest) rateBuckets.delete(oldest);
+  }
+  return false;
+}
+
+async function storeMediaChunked(
+  req: http.IncomingMessage,
+  rawName: string,
+  rawB64: string,
+): Promise<{ ok: true; url: string; filename: string } | { ok: false; error: string }> {
+  const cleanB64 = rawB64.trim().replace(/^data:[^;]+;base64,/, "");
+  if (!cleanB64) return { ok: false, error: "لا توجد بيانات للملف" };
+  const buf = Buffer.from(cleanB64, "base64");
+  if (buf.length === 0 || buf.length > MAX_UPLOAD_BYTES) {
+    return { ok: false, error: "حجم الملف يجب أن يكون أقل من 8 ميجابايت" };
+  }
+  const extRaw = path.extname(rawName || "banner.jpg").toLowerCase();
+  const ext = ALLOWED_MEDIA_EXTS.has(extRaw) ? extRaw : ".jpg";
+  const mimeType = MEDIA_MIME_MAP[ext] || "application/octet-stream";
+  const fileId = `banner-${Date.now().toString(36)}-${crypto.randomBytes(4).toString("hex")}${ext}`;
+  const normalizedB64 = buf.toString("base64");
+  const chunkCount = Math.ceil(normalizedB64.length / CHUNK_CHAR_SIZE);
+
+  await Promise.all(
+    Array.from({ length: chunkCount }, (_, i) =>
+      firestoreSet(`adMediaChunks/${fileId}_${i}`, {
+        data: { stringValue: normalizedB64.slice(i * CHUNK_CHAR_SIZE, (i + 1) * CHUNK_CHAR_SIZE) },
+      }),
+    ),
+  );
+  await firestoreSet(`adMedia/${fileId}`, {
+    mimeType: { stringValue: mimeType },
+    chunkCount: { integerValue: String(chunkCount) },
+    sizeBytes: { integerValue: String(buf.length) },
+    createdAt: { stringValue: new Date().toISOString() },
+  });
+
+  const proto = String(req.headers["x-forwarded-proto"] || "https").split(",")[0].trim();
+  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+  const url = host ? `${proto}://${host}/ad-media/${fileId}` : `/ad-media/${fileId}`;
+  return { ok: true, url, filename: fileId };
 }
 
 function hashPin(pin: string): string {
@@ -260,7 +350,7 @@ function sendJson(res: http.ServerResponse, status: number, data: unknown, extra
     "Cache-Control": "no-store, no-cache, must-revalidate",
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Headers": "Content-Type, Authorization, x-admin-pin, expo-protocol-version, expo-platform, expo-runtime-version, expo-current-update-id",
-    "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
     ...extraHeaders,
   });
   res.end(body);
@@ -687,7 +777,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(204, {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Headers": "Content-Type, Authorization, x-admin-pin, expo-protocol-version, expo-platform, expo-runtime-version, expo-current-update-id",
-      "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+      "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
     });
     res.end();
     return;
@@ -732,7 +822,181 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === "/api/app-config" && method === "GET") {
       const state = await getStoredState();
-      sendJson(res, 200, state.config);
+      const now = Date.now();
+      const publicConfig: AppControlConfig = {
+        ...state.config,
+        ads: state.config.ads.filter((ad) => isAdCurrentlyVisible(ad, now)),
+      };
+      sendJson(res, 200, publicConfig);
+      return;
+    }
+
+    if (pathname === "/api/ads/upload-media" && method === "POST") {
+      if (isRateLimited(req, "pub-upload", 12, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: "تم تجاوز الحد المسموح للرفع مؤقتًا، حاول بعد دقائق." });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const rawName = typeof body.filename === "string" ? body.filename : "banner.jpg";
+      const rawB64 = typeof body.dataBase64 === "string" ? body.dataBase64 : "";
+      const stored = await storeMediaChunked(req, rawName, rawB64);
+      if (!stored.ok) {
+        sendJson(res, 400, { error: stored.error });
+        return;
+      }
+      sendJson(res, 200, stored);
+      return;
+    }
+
+    if (pathname === "/api/ads/submit" && method === "POST") {
+      if (isRateLimited(req, "pub-submit", 8, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: "تم إرسال عدة طلبات مؤخرًا، يرجى الانتظار قليلًا ثم المحاولة." });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const id = `REQ-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
+      const submission = sanitizeAdSubmission({
+        ...body,
+        id,
+        status: "pending",
+        createdAt: new Date().toISOString(),
+      });
+      if (!submission) {
+        sendJson(res, 400, { error: "أدخل عنوان الإعلان أولًا." });
+        return;
+      }
+      const safety = checkContentSafety({
+        url: submission.targetUrl,
+        title: submission.title,
+        description: `${submission.subtitle} ${submission.fullDescription}`,
+        uploader: submission.advertiserName,
+      });
+      if (safety.blocked) {
+        sendJson(res, 400, { error: safety.reason || INAPPROPRIATE_CONTENT_MESSAGE, blocked: true });
+        return;
+      }
+      await firestoreSet(`adSubmissions/${submission.id}`, {
+        payloadJson: { stringValue: JSON.stringify(submission) },
+        status: { stringValue: "pending" },
+        createdAt: { stringValue: submission.createdAt },
+      });
+      sendJson(res, 200, { ok: true, submission });
+      return;
+    }
+
+    if (pathname === "/api/admin/submissions" && method === "GET") {
+      const state = await getStoredState();
+      if (!isAuthorized(req, state)) {
+        sendJson(res, 401, { error: "غير مصرح" });
+        return;
+      }
+      const docs = await firestoreList("adSubmissions");
+      const submissions: AdSubmissionItem[] = [];
+      for (const doc of docs) {
+        const raw = doc.fields.payloadJson?.stringValue;
+        if (!raw) continue;
+        try {
+          const parsed = sanitizeAdSubmission(JSON.parse(raw));
+          if (parsed && parsed.status === "pending") submissions.push(parsed);
+        } catch {
+          // Skip corrupt entry
+        }
+      }
+      submissions.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+      sendJson(res, 200, { ok: true, submissions });
+      return;
+    }
+
+    if (pathname.startsWith("/api/admin/submissions/") && pathname.endsWith("/approve") && method === "POST") {
+      const state = await getStoredState();
+      if (!isAuthorized(req, state)) {
+        sendJson(res, 401, { error: "غير مصرح" });
+        return;
+      }
+      const subId = decodeURIComponent(
+        pathname.slice("/api/admin/submissions/".length, -"/approve".length),
+      ).replace(/[^a-zA-Z0-9_-]/g, "");
+      if (!subId) {
+        sendJson(res, 400, { error: "معرّف الطلب غير صالح" });
+        return;
+      }
+      const doc = await firestoreGet(`adSubmissions/${subId}`);
+      if (!doc?.payloadJson?.stringValue) {
+        sendJson(res, 404, { error: "الطلب غير موجود أو تمت مراجعته مسبقًا" });
+        return;
+      }
+      const original = sanitizeAdSubmission(JSON.parse(doc.payloadJson.stringValue));
+      if (!original) {
+        sendJson(res, 404, { error: "بيانات الطلب غير صالحة" });
+        return;
+      }
+      const overrides = await readJsonBody(req);
+      const permanent = overrides.permanent === true;
+      const durationDays = permanent ? null : clampDurationDays(overrides.durationDays ?? original.requestedDays, original.requestedDays);
+      const nowMs = Date.now();
+      const startsAt = new Date(nowMs).toISOString();
+      const expiresAt = durationDays ? computeExpiresAtIso(durationDays, nowMs) : "";
+
+      const adCandidate = sanitizeAdBanner({
+        id: `ad-${Date.now().toString(36)}`,
+        title: typeof overrides.title === "string" && overrides.title.trim() ? overrides.title : original.title,
+        subtitle: typeof overrides.subtitle === "string" ? overrides.subtitle : original.subtitle,
+        fullDescription: typeof overrides.fullDescription === "string" ? overrides.fullDescription : original.fullDescription,
+        advertiserName: typeof overrides.advertiserName === "string" ? overrides.advertiserName : original.advertiserName,
+        contactPhone: typeof overrides.contactPhone === "string" ? overrides.contactPhone : original.contactPhone,
+        targetUrl: typeof overrides.targetUrl === "string" ? overrides.targetUrl : original.targetUrl,
+        promoCode: typeof overrides.promoCode === "string" ? overrides.promoCode : original.promoCode,
+        accentColor: typeof overrides.accentColor === "string" ? overrides.accentColor : original.accentColor,
+        banners: Array.isArray(overrides.banners) ? overrides.banners : original.banners,
+        imageUrl: Array.isArray(overrides.banners) ? overrides.banners[0] || "" : original.banners[0] || "",
+        flashMediaUrl: typeof overrides.flashMediaUrl === "string" ? overrides.flashMediaUrl : original.flashMediaUrl,
+        badgeText: typeof overrides.badgeText === "string" && overrides.badgeText.trim()
+          ? overrides.badgeText
+          : adContentTypeLabel(original.adType),
+        ctaText: typeof overrides.ctaText === "string" && overrides.ctaText.trim() ? overrides.ctaText : "عرض الإعلان",
+        placement: overrides.placement === "bottom" ? "bottom" : "top",
+        flashStyle: typeof overrides.flashStyle === "string" ? overrides.flashStyle : "pulse",
+        openMode: overrides.openMode === "direct" ? "direct" : "landing",
+        adType: overrides.adType || original.adType,
+        isActive: true,
+        clicks: 0,
+        durationDays,
+        startsAt,
+        expiresAt,
+      }) as AdBannerItem | null;
+
+      if (!adCandidate) {
+        sendJson(res, 400, { error: "تعذّر تجهيز بيانات الإعلان" });
+        return;
+      }
+
+      const saved = await saveStoredState({
+        ...state,
+        config: {
+          ...state.config,
+          ads: [adCandidate, ...state.config.ads],
+        },
+      });
+      await firestoreDelete(`adSubmissions/${subId}`);
+      sendJson(res, 200, { ok: true, ad: adCandidate, config: saved.config });
+      return;
+    }
+
+    if (pathname.startsWith("/api/admin/submissions/") && method === "DELETE") {
+      const state = await getStoredState();
+      if (!isAuthorized(req, state)) {
+        sendJson(res, 401, { error: "غير مصرح" });
+        return;
+      }
+      const subId = decodeURIComponent(
+        pathname.slice("/api/admin/submissions/".length),
+      ).replace(/[^a-zA-Z0-9_-]/g, "");
+      if (!subId) {
+        sendJson(res, 400, { error: "معرّف الطلب غير صالح" });
+        return;
+      }
+      await firestoreDelete(`adSubmissions/${subId}`);
+      sendJson(res, 200, { ok: true });
       return;
     }
 

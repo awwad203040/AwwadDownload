@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Alert, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { Alert, Linking, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import * as DocumentPicker from "expo-document-picker";
 import { Image } from "expo-image";
@@ -7,7 +7,10 @@ import { useRouter } from "expo-router";
 import { AdBanner } from "@/components/ad-banner";
 import { ScreenContainer } from "@/components/screen-container";
 import {
+  approveAdSubmission,
   changeAdminPin,
+  deleteAdSubmission,
+  fetchPendingAdSubmissions,
   fetchRemoteAppControlConfig,
   getCachedAppControlConfig,
   getRemoteSyncStatus,
@@ -22,11 +25,21 @@ import {
 import { isAdminEdition } from "@/lib/app-edition";
 import {
   AD_ACCENT_COLORS,
+  AD_CONTENT_TYPES,
+  AD_DURATION_PRESETS,
   AD_FLASH_STYLES,
+  adContentTypeLabel,
+  clampDurationDays,
+  computeExpiresAtIso,
   DEFAULT_ADVERTISER_WHATSAPP,
+  formatDurationDaysLabel,
+  normalizeWhatsAppDigits,
+  remainingAdTimeLabel,
   type AdBannerItem,
+  type AdContentType,
   type AdFlashStyle,
   type AdOpenMode,
+  type AdSubmissionItem,
   type AppControlConfig,
   type CustomShortcutItem,
   type SupportedPlatformKey,
@@ -45,7 +58,7 @@ const C = {
   dangerBg: "#FEECEB",
 };
 
-type AdminTab = "ads" | "items" | "app" | "security";
+type AdminTab = "requests" | "ads" | "items" | "app" | "security";
 
 const PLATFORM_KEYS: SupportedPlatformKey[] = ["YouTube", "TikTok", "Instagram", "Facebook", "X"];
 const SHORTCUT_ICONS = [
@@ -59,8 +72,10 @@ const SHORTCUT_ICONS = [
 export default function AdminPanelScreen() {
   const router = useRouter();
   const adminEdition = isAdminEdition();
-  const [tab, setTab] = useState<AdminTab>("ads");
+  const [tab, setTab] = useState<AdminTab>("requests");
   const [draft, setDraft] = useState<AppControlConfig>(getCachedAppControlConfig);
+  const [pendingSubmissions, setPendingSubmissions] = useState<AdSubmissionItem[]>([]);
+  const [loadingSubmissions, setLoadingSubmissions] = useState(false);
   const [saving, setSaving] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [mediaUploadNote, setMediaUploadNote] = useState("");
@@ -71,6 +86,12 @@ export default function AdminPanelScreen() {
   // Ad Editor Modal State
   const [adModalOpen, setAdModalOpen] = useState(false);
   const [editingAdId, setEditingAdId] = useState<string | null>(null);
+  const [approvingSubId, setApprovingSubId] = useState<string | null>(null);
+  const [adType, setAdType] = useState<AdContentType>("banner");
+  const [adDurationDays, setAdDurationDays] = useState<number>(7);
+  const [adPermanent, setAdPermanent] = useState<boolean>(true);
+  const [adUseCustomDays, setAdUseCustomDays] = useState<boolean>(false);
+  const [adCustomDays, setAdCustomDays] = useState<string>("");
   const [adTitle, setAdTitle] = useState("");
   const [adSubtitle, setAdSubtitle] = useState("");
   const [adFullDescription, setAdFullDescription] = useState("");
@@ -100,6 +121,16 @@ export default function AdminPanelScreen() {
   const [currentPin, setCurrentPin] = useState("");
   const [newPin, setNewPin] = useState("");
 
+  const refreshSubmissions = async () => {
+    setLoadingSubmissions(true);
+    try {
+      const res = await fetchPendingAdSubmissions();
+      if (res.ok) setPendingSubmissions(res.submissions);
+    } finally {
+      setLoadingSubmissions(false);
+    }
+  };
+
   useEffect(() => {
     if (!adminEdition) {
       router.replace("/" as never);
@@ -108,6 +139,9 @@ export default function AdminPanelScreen() {
     const unsub = subscribeAppControlConfig((cfg) => setDraft(cfg));
     const unsubSync = subscribeRemoteSyncStatus((st) => setSyncStatus(st));
     void loadAppControlConfig().then(() => fetchRemoteAppControlConfig());
+    void fetchPendingAdSubmissions().then((res) => {
+      if (res.ok) setPendingSubmissions(res.submissions);
+    });
     return () => {
       unsub();
       unsubSync();
@@ -142,6 +176,12 @@ export default function AdminPanelScreen() {
 
   const openNewAd = () => {
     setEditingAdId(null);
+    setApprovingSubId(null);
+    setAdType("banner");
+    setAdDurationDays(7);
+    setAdPermanent(true);
+    setAdUseCustomDays(false);
+    setAdCustomDays("");
     setAdTitle("");
     setAdSubtitle("");
     setAdFullDescription("");
@@ -164,6 +204,20 @@ export default function AdminPanelScreen() {
 
   const openEditAd = (ad: AdBannerItem) => {
     setEditingAdId(ad.id);
+    setApprovingSubId(null);
+    setAdType(ad.adType || "banner");
+    if (ad.durationDays && ad.durationDays > 0) {
+      setAdPermanent(false);
+      const isPreset = AD_DURATION_PRESETS.some((p) => p.days === ad.durationDays);
+      setAdUseCustomDays(!isPreset);
+      setAdDurationDays(ad.durationDays);
+      setAdCustomDays(isPreset ? "" : String(ad.durationDays));
+    } else {
+      setAdPermanent(true);
+      setAdUseCustomDays(false);
+      setAdDurationDays(7);
+      setAdCustomDays("");
+    }
     setAdTitle(ad.title);
     setAdSubtitle(ad.subtitle);
     setAdFullDescription(ad.fullDescription || "");
@@ -185,6 +239,77 @@ export default function AdminPanelScreen() {
     setAdPlacement(ad.placement);
     setMediaUploadNote("");
     setAdModalOpen(true);
+  };
+
+  const openReviewSubmission = (sub: AdSubmissionItem) => {
+    setEditingAdId(null);
+    setApprovingSubId(sub.id);
+    setAdType(sub.adType);
+    const days = clampDurationDays(sub.requestedDays, 7);
+    const isPreset = AD_DURATION_PRESETS.some((p) => p.days === days);
+    setAdPermanent(false);
+    setAdUseCustomDays(!isPreset);
+    setAdDurationDays(days);
+    setAdCustomDays(isPreset ? "" : String(days));
+    setAdTitle(sub.title);
+    setAdSubtitle(sub.subtitle);
+    setAdFullDescription(sub.fullDescription);
+    setAdAdvertiserName(sub.advertiserName);
+    setAdPromoCode(sub.promoCode);
+    setAdContactPhone(sub.contactPhone);
+    setAdCta("عرض الإعلان");
+    setAdTargetUrl(sub.targetUrl);
+    setAdBannerDraftUrl("");
+    setAdBanners(sub.banners || []);
+    setAdFlashMediaUrl(sub.flashMediaUrl || "");
+    setAdFlashStyle("pulse");
+    setAdOpenMode("landing");
+    setAdBadge(adContentTypeLabel(sub.adType));
+    setAdAccent(sub.accentColor || AD_ACCENT_COLORS[0].value);
+    setAdPlacement("top");
+    setMediaUploadNote("");
+    setAdModalOpen(true);
+  };
+
+  const rejectSubmission = (subId: string) => {
+    Alert.alert("رفض وحذف الطلب", "هل تريد حذف طلب الإعلان نهائيًا دون نشره؟", [
+      { text: "إلغاء", style: "cancel" },
+      {
+        text: "حذف الطلب",
+        style: "destructive",
+        onPress: () => {
+          void deleteAdSubmission(subId).then((res) => {
+            if (res.ok) {
+              setPendingSubmissions((prev) => prev.filter((item) => item.id !== subId));
+              setStatusIsWarning(false);
+              setStatusMsg("تم رفض وحذف طلب الإعلان ✓");
+            } else {
+              setStatusIsWarning(true);
+              setStatusMsg(res.error || "تعذّر حذف الطلب.");
+            }
+          });
+        },
+      },
+    ]);
+  };
+
+  const quickApproveSubmission = (sub: AdSubmissionItem, days: number) => {
+    setSaving(true);
+    void approveAdSubmission(sub.id, {
+      durationDays: days,
+      permanent: false,
+      placement: "top",
+    }).then((res) => {
+      setSaving(false);
+      if (res.ok) {
+        setPendingSubmissions((prev) => prev.filter((item) => item.id !== sub.id));
+        setStatusIsWarning(false);
+        setStatusMsg(`تمت الموافقة ونشر الإعلان لمدة ${formatDurationDaysLabel(days)} ✓`);
+      } else {
+        setStatusIsWarning(true);
+        setStatusMsg(res.error || "تعذّر نشر الإعلان.");
+      }
+    });
   };
 
   const applyStorePreset = () => {
@@ -279,6 +404,56 @@ export default function AdminPanelScreen() {
       ? Array.from(new Set([...adBanners, pendingBanner])).slice(0, 10)
       : adBanners;
 
+    const resolvedDays = adPermanent
+      ? null
+      : adUseCustomDays
+        ? clampDurationDays(adCustomDays, adDurationDays)
+        : adDurationDays;
+    const nowMs = Date.now();
+    const startsAt = resolvedDays ? new Date(nowMs).toISOString() : undefined;
+    const expiresAt = resolvedDays ? computeExpiresAtIso(resolvedDays, nowMs) : undefined;
+
+    if (approvingSubId) {
+      setSaving(true);
+      setAdModalOpen(false);
+      try {
+        const res = await approveAdSubmission(approvingSubId, {
+          adType,
+          title,
+          subtitle: adSubtitle.trim(),
+          fullDescription: adFullDescription.trim(),
+          advertiserName: adAdvertiserName.trim(),
+          promoCode: adPromoCode.trim(),
+          contactPhone: adContactPhone.trim(),
+          ctaText: adCta.trim() || "عرض الإعلان",
+          targetUrl: adTargetUrl.trim(),
+          banners: combinedBanners,
+          flashMediaUrl: adFlashMediaUrl.trim(),
+          flashStyle: adFlashStyle,
+          openMode: adOpenMode,
+          badgeText: adBadge.trim() || adContentTypeLabel(adType),
+          accentColor: adAccent,
+          placement: adPlacement,
+          permanent: adPermanent,
+          durationDays: resolvedDays ?? undefined,
+        });
+        if (res.ok) {
+          setPendingSubmissions((prev) => prev.filter((item) => item.id !== approvingSubId));
+          setApprovingSubId(null);
+          setStatusIsWarning(false);
+          setStatusMsg(
+            `تمت الموافقة ونشر الإعلان (${adPermanent ? "دائم" : formatDurationDaysLabel(resolvedDays)}) ✓`,
+          );
+        } else {
+          setStatusIsWarning(true);
+          setStatusMsg(res.error || "تعذّر الموافقة على الإعلان.");
+        }
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
     const existing = draft.ads.find((a) => a.id === editingAdId);
     const nextAd: AdBannerItem = {
       id: editingAdId || `ad-${Date.now().toString(36)}`,
@@ -300,6 +475,10 @@ export default function AdminPanelScreen() {
       placement: adPlacement,
       isActive: existing ? existing.isActive : true,
       clicks: existing ? existing.clicks : 0,
+      adType,
+      durationDays: resolvedDays,
+      ...(startsAt ? { startsAt } : {}),
+      ...(expiresAt ? { expiresAt } : {}),
     };
     const nextAds = editingAdId
       ? draft.ads.map((a) => (a.id === editingAdId ? nextAd : a))
@@ -421,6 +600,7 @@ export default function AdminPanelScreen() {
       {/* Admin Navigation Tabs */}
       <View style={s.tabsRow}>
         {[
+          { key: "requests", label: pendingSubmissions.length > 0 ? `طلبات (${pendingSubmissions.length})` : "الطلبات", icon: "clipboard-check-outline" },
           { key: "ads", label: "الإعلانات", icon: "bullhorn-outline" },
           { key: "items", label: "الإضافات", icon: "view-grid-plus-outline" },
           { key: "app", label: "البرنامج", icon: "tune-variant" },
@@ -430,11 +610,14 @@ export default function AdminPanelScreen() {
           return (
             <Pressable
               key={item.key}
-              onPress={() => setTab(item.key as AdminTab)}
+              onPress={() => {
+                setTab(item.key as AdminTab);
+                if (item.key === "requests") void refreshSubmissions();
+              }}
               style={[s.tabBtn, active && s.tabBtnActive]}
             >
-              <MaterialCommunityIcons name={item.icon as never} size={16} color={active ? C.white : C.greenDark} />
-              <Text style={[s.tabText, active && s.tabTextActive]}>{item.label}</Text>
+              <MaterialCommunityIcons name={item.icon as never} size={15} color={active ? C.white : C.greenDark} />
+              <Text style={[s.tabText, active && s.tabTextActive]} numberOfLines={1}>{item.label}</Text>
             </Pressable>
           );
         })}
@@ -449,15 +632,18 @@ export default function AdminPanelScreen() {
           />
           <Text style={[s.syncBannerText, syncStatus === "online" ? s.syncTextOnline : s.syncTextOffline]}>
             {syncStatus === "online"
-              ? "متصل بالسيرفر المباشر — أي إعلان تضيفه يظهر للمستخدمين فورًا"
-              : "غير متصل بسيرفر النشر — التعديلات تُحفظ على جهازك فقط حتى يُحدّث السيرفر"}
+              ? "متصل بالسيرفر المباشر — أي إعلان توافق عليه أو تضيفه يظهر فورًا"
+              : "غير متصل بسيرفر النشر — تحقق من الإنترنت ثم اضغط فحص"}
           </Text>
           <Pressable
-            onPress={() => void fetchRemoteAppControlConfig()}
+            onPress={() => {
+              void fetchRemoteAppControlConfig();
+              void refreshSubmissions();
+            }}
             hitSlop={6}
             style={s.retrySyncBtn}
           >
-            <Text style={s.retrySyncText}>فحص</Text>
+            <Text style={s.retrySyncText}>تحديث</Text>
           </Pressable>
         </View>
       )}
@@ -474,6 +660,83 @@ export default function AdminPanelScreen() {
       )}
 
       <ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        {tab === "requests" && (
+          <>
+            <View style={s.card}>
+              <View style={s.rowBetween}>
+                <Pressable onPress={() => void refreshSubmissions()} style={s.retrySyncBtn}>
+                  <Text style={s.retrySyncText}>{loadingSubmissions ? "جارٍ التحديث…" : "تحديث الطلبات"}</Text>
+                </Pressable>
+                <Text style={s.cardTitle}>طلبات الإعلانات بانتظار موافقتك ({pendingSubmissions.length})</Text>
+              </View>
+              <Text style={s.mutedNote}>
+                لا يظهر أي إعلان يرسله المستخدم للعامة إلا بعد أن تضغط «موافقة ونشر» وتحدد مدة الظهور.
+              </Text>
+            </View>
+
+            {pendingSubmissions.length === 0 ? (
+              <View style={s.card}>
+                <Text style={s.mutedNote}>
+                  {loadingSubmissions ? "جارٍ جلب الطلبات من السيرفر…" : "لا توجد طلبات إعلانات معلّقة حاليًا."}
+                </Text>
+              </View>
+            ) : (
+              pendingSubmissions.map((sub) => {
+                const previewImg = sub.banners?.[0] || "";
+                const waDigits = sub.contactPhone ? normalizeWhatsAppDigits(sub.contactPhone) : "";
+                return (
+                  <View key={sub.id} style={s.itemCard}>
+                    <View style={s.rowBetween}>
+                      <View style={[s.colorDot, { backgroundColor: sub.accentColor }]} />
+                      <Text style={s.itemTitle} numberOfLines={1}>{sub.title}</Text>
+                      <Text style={s.metaChip}>{adContentTypeLabel(sub.adType)}</Text>
+                    </View>
+                    {!!previewImg && (
+                      <Image source={{ uri: previewImg }} style={{ width: "100%", height: 110, borderRadius: 10 }} contentFit="cover" />
+                    )}
+                    {!!sub.subtitle && <Text style={s.itemSub}>{sub.subtitle}</Text>}
+                    {!!sub.fullDescription && <Text style={s.mutedNote} numberOfLines={3}>{sub.fullDescription}</Text>}
+                    <View style={s.metaRow}>
+                      <Text style={s.metaChip}>رقم: {sub.id}</Text>
+                      <Text style={s.metaChip}>المدة المطلوبة: {formatDurationDaysLabel(sub.requestedDays)}</Text>
+                      {!!sub.advertiserName && <Text style={s.metaChip}>المعلن: {sub.advertiserName}</Text>}
+                      {!!sub.flashMediaUrl && <Text style={s.metaChip}>فيديو مرفق ✓</Text>}
+                    </View>
+                    <View style={s.actionRow}>
+                      <Pressable
+                        disabled={saving}
+                        onPress={() => quickApproveSubmission(sub, sub.requestedDays)}
+                        style={[s.editBtn, { backgroundColor: C.green }]}
+                      >
+                        <MaterialCommunityIcons name="check-bold" size={14} color={C.white} />
+                        <Text style={[s.editBtnText, { color: C.white }]}>موافقة ونشر</Text>
+                      </Pressable>
+                      <Pressable onPress={() => openReviewSubmission(sub)} style={s.editBtn}>
+                        <MaterialCommunityIcons name="pencil-outline" size={14} color={C.greenDark} />
+                        <Text style={s.editBtnText}>تعديل ومدة</Text>
+                      </Pressable>
+                      {!!waDigits && (
+                        <Pressable
+                          onPress={() => {
+                            const msg = encodeURIComponent(`مرحبًا بخصوص طلب إعلانك رقم ${sub.id}: ${sub.title}`);
+                            void Linking.openURL(`https://wa.me/${waDigits}?text=${msg}`).catch(() => undefined);
+                          }}
+                          style={s.previewBtn}
+                        >
+                          <MaterialCommunityIcons name="whatsapp" size={15} color="#16A34A" />
+                        </Pressable>
+                      )}
+                      <Pressable onPress={() => rejectSubmission(sub.id)} style={s.delBtn}>
+                        <MaterialCommunityIcons name="trash-can-outline" size={15} color={C.danger} />
+                      </Pressable>
+                    </View>
+                  </View>
+                );
+              })
+            )}
+          </>
+        )}
+
         {tab === "ads" && (
           <>
             <View style={s.card}>
@@ -498,45 +761,50 @@ export default function AdminPanelScreen() {
               <Text style={s.addBtnText}>إضافة إعلان أو بانر جديد</Text>
             </Pressable>
 
-            {draft.ads.map((ad) => (
-              <View key={ad.id} style={s.itemCard}>
-                <View style={s.rowBetween}>
-                  <View style={[s.colorDot, { backgroundColor: ad.accentColor }]} />
-                  <Text style={s.itemTitle} numberOfLines={1}>{ad.title}</Text>
-                  <Switch
-                    value={ad.isActive}
-                    onValueChange={() => void toggleAdActive(ad.id)}
-                    trackColor={{ false: "#D2DDD7", true: "#86D2BE" }}
-                    thumbColor={ad.isActive ? C.green : "#F4F6F5"}
-                  />
+            {draft.ads.map((ad) => {
+              const expiryLabel = remainingAdTimeLabel(ad.expiresAt);
+              const isExpired = expiryLabel === "منتهي الصلاحية";
+              return (
+                <View key={ad.id} style={s.itemCard}>
+                  <View style={s.rowBetween}>
+                    <View style={[s.colorDot, { backgroundColor: ad.accentColor }]} />
+                    <Text style={s.itemTitle} numberOfLines={1}>{ad.title}</Text>
+                    <Switch
+                      value={ad.isActive}
+                      onValueChange={() => void toggleAdActive(ad.id)}
+                      trackColor={{ false: "#D2DDD7", true: "#86D2BE" }}
+                      thumbColor={ad.isActive ? C.green : "#F4F6F5"}
+                    />
+                  </View>
+                  {!!ad.subtitle && <Text style={s.itemSub}>{ad.subtitle}</Text>}
+                  <View style={s.metaRow}>
+                    <Text style={s.metaChip}>{ad.placement === "top" ? "أعلى الواجهة" : "أسفل الواجهة"}</Text>
+                    <Text style={[s.metaChip, isExpired && { backgroundColor: C.dangerBg, color: C.danger }]}>{expiryLabel}</Text>
+                    <Text style={s.metaChip}>{ad.clicks} نقرة</Text>
+                    {!!ad.adType && <Text style={s.metaChip}>{adContentTypeLabel(ad.adType)}</Text>}
+                    {!!ad.banners?.length && <Text style={s.metaChip}>{ad.banners.length} بانر</Text>}
+                    {!!ad.flashMediaUrl && <Text style={s.metaChip}>فلاش/فيديو ✓</Text>}
+                  </View>
+                  <View style={s.actionRow}>
+                    <Pressable
+                      onPress={() => router.push({ pathname: "/ad-view", params: { id: ad.id } } as never)}
+                      style={s.previewBtn}
+                    >
+                      <MaterialCommunityIcons name="eye-outline" size={15} color={C.ink} />
+                      <Text style={s.previewBtnText}>معاينة</Text>
+                    </Pressable>
+                    <Pressable onPress={() => openEditAd(ad)} style={s.editBtn}>
+                      <MaterialCommunityIcons name="pencil-outline" size={15} color={C.greenDark} />
+                      <Text style={s.editBtnText}>تعديل / مدة</Text>
+                    </Pressable>
+                    <Pressable onPress={() => deleteAd(ad.id)} style={s.delBtn}>
+                      <MaterialCommunityIcons name="trash-can-outline" size={15} color={C.danger} />
+                      <Text style={s.delBtnText}>إزالة</Text>
+                    </Pressable>
+                  </View>
                 </View>
-                {!!ad.subtitle && <Text style={s.itemSub}>{ad.subtitle}</Text>}
-                <View style={s.metaRow}>
-                  <Text style={s.metaChip}>{ad.placement === "top" ? "أعلى الواجهة" : "أسفل الواجهة"}</Text>
-                  <Text style={s.metaChip}>{ad.clicks} نقرة</Text>
-                  {!!ad.banners?.length && <Text style={s.metaChip}>{ad.banners.length} بانر</Text>}
-                  {!!ad.flashMediaUrl && <Text style={s.metaChip}>فلاش/فيديو ✓</Text>}
-                  {!!ad.targetUrl && <Text style={s.metaChip} numberOfLines={1}>{ad.targetUrl}</Text>}
-                </View>
-                <View style={s.actionRow}>
-                  <Pressable
-                    onPress={() => router.push({ pathname: "/ad-view", params: { id: ad.id } } as never)}
-                    style={s.previewBtn}
-                  >
-                    <MaterialCommunityIcons name="eye-outline" size={15} color={C.ink} />
-                    <Text style={s.previewBtnText}>معاينة</Text>
-                  </Pressable>
-                  <Pressable onPress={() => openEditAd(ad)} style={s.editBtn}>
-                    <MaterialCommunityIcons name="pencil-outline" size={15} color={C.greenDark} />
-                    <Text style={s.editBtnText}>تعديل</Text>
-                  </Pressable>
-                  <Pressable onPress={() => deleteAd(ad.id)} style={s.delBtn}>
-                    <MaterialCommunityIcons name="trash-can-outline" size={15} color={C.danger} />
-                    <Text style={s.delBtnText}>إزالة</Text>
-                  </Pressable>
-                </View>
-              </View>
-            ))}
+              );
+            })}
           </>
         )}
 
@@ -701,13 +969,84 @@ export default function AdminPanelScreen() {
         <View style={s.modalBackdrop}>
           <ScrollView contentContainerStyle={s.modalScroll} keyboardShouldPersistTaps="handled">
             <View style={s.modalCard}>
-              <Text style={s.modalTitle}>{editingAdId ? "تعديل الإعلان والصفحة الخلفية" : "إضافة إعلان متجر / مؤسسة"}</Text>
+              <Text style={s.modalTitle}>
+                {approvingSubId
+                  ? "مراجعة وتعديل والموافقة على طلب الإعلان"
+                  : editingAdId
+                    ? "تعديل الإعلان والمدة والصفحة الخلفية"
+                    : "إضافة إعلان متجر / مؤسسة"}
+              </Text>
               <Pressable onPress={applyStorePreset} style={s.pickMediaBtn}>
                 <MaterialCommunityIcons name="storefront-outline" size={16} color={C.greenDark} />
                 <Text style={s.pickMediaBtnText}>تعبئة قالب جاهز لمتجر أو مؤسسة</Text>
               </Pressable>
 
-              <Text style={s.sectionHeaderLabel}>1. بيانات الشريط الإعلاني بالواجهة</Text>
+              <Text style={s.sectionHeaderLabel}>1. نوع الإعلان ومدة الظهور للمستخدمين</Text>
+              <Text style={s.label}>نوع الإعلان</Text>
+              <View style={s.chipRow}>
+                {AD_CONTENT_TYPES.map((ct) => (
+                  <Pressable
+                    key={ct.value}
+                    onPress={() => setAdType(ct.value)}
+                    style={[s.choiceChip, adType === ct.value && s.choiceChipActive]}
+                  >
+                    <Text style={[s.choiceText, adType === ct.value && s.choiceTextActive]}>{ct.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+
+              <Text style={s.label}>مدة النشر (يختفي تلقائيًا عند انتهائها)</Text>
+              <View style={s.chipRow}>
+                <Pressable
+                  onPress={() => {
+                    setAdPermanent(true);
+                    setAdUseCustomDays(false);
+                  }}
+                  style={[s.choiceChip, adPermanent && s.choiceChipActive]}
+                >
+                  <Text style={[s.choiceText, adPermanent && s.choiceTextActive]}>دائم</Text>
+                </Pressable>
+                {AD_DURATION_PRESETS.map((preset) => {
+                  const active = !adPermanent && !adUseCustomDays && adDurationDays === preset.days;
+                  return (
+                    <Pressable
+                      key={preset.days}
+                      onPress={() => {
+                        setAdPermanent(false);
+                        setAdUseCustomDays(false);
+                        setAdDurationDays(preset.days);
+                      }}
+                      style={[s.choiceChip, active && s.choiceChipActive]}
+                    >
+                      <Text style={[s.choiceText, active && s.choiceTextActive]}>{preset.label}</Text>
+                    </Pressable>
+                  );
+                })}
+                <Pressable
+                  onPress={() => {
+                    setAdPermanent(false);
+                    setAdUseCustomDays(true);
+                  }}
+                  style={[s.choiceChip, !adPermanent && adUseCustomDays && s.choiceChipActive]}
+                >
+                  <Text style={[s.choiceText, !adPermanent && adUseCustomDays && s.choiceTextActive]}>عدد أيام</Text>
+                </Pressable>
+              </View>
+              {!adPermanent && adUseCustomDays && (
+                <TextInput
+                  value={adCustomDays}
+                  onChangeText={setAdCustomDays}
+                  placeholder="أدخل عدد الأيام (1 إلى 365)"
+                  keyboardType="number-pad"
+                  style={s.input}
+                  textAlign="right"
+                />
+              )}
+              <Text style={s.urlPreview}>
+                المدة المختارة: {adPermanent ? "دائم بدون انتهاء" : formatDurationDaysLabel(adUseCustomDays ? clampDurationDays(adCustomDays, adDurationDays) : adDurationDays)}
+              </Text>
+
+              <Text style={s.sectionHeaderLabel}>2. بيانات الشريط الإعلاني بالواجهة</Text>
               <Text style={s.label}>عنوان الإعلان *</Text>
               <TextInput value={adTitle} onChangeText={setAdTitle} placeholder="مثال: خصم 50% على..." style={s.input} textAlign="right" />
               <Text style={s.label}>الوصف القصير</Text>
@@ -865,7 +1204,9 @@ export default function AdminPanelScreen() {
                   <Text style={s.cancelModalText}>إلغاء</Text>
                 </Pressable>
                 <Pressable onPress={() => void saveAdModal()} style={s.saveModalBtn}>
-                  <Text style={s.saveModalText}>حفظ الإعلان</Text>
+                  <Text style={s.saveModalText}>
+                    {approvingSubId ? "موافقة ونشر الإعلان" : "حفظ الإعلان"}
+                  </Text>
                 </Pressable>
               </View>
             </View>

@@ -109,6 +109,7 @@ export default function RootLayout() {
           <Stack screenOptions={{ headerShown: false }}>
             <Stack.Screen name="(tabs)" />
             <Stack.Screen name="ad-view" />
+            <Stack.Screen name="submit-ad" />
             <Stack.Screen name="admin" />
             <Stack.Screen name="oauth/callback" />
           </Stack>
