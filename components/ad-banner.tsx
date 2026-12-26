@@ -1,13 +1,12 @@
-import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Animated,
   Dimensions,
   Easing,
+  type GestureResponderEvent,
+  I18nManager,
   Linking,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -31,7 +30,8 @@ import {
 } from "@/shared/app-control";
 
 const CARD_GAP = 10;
-const AUTO_SLIDE_MS = 3800;
+const AUTO_SLIDE_MS = 3400;
+const FIRST_GLIDE_MS = 2200;
 
 async function openSubmitAdPage() {
   const url = `${getControlApiBaseUrl()}/submit-ad`;
@@ -67,12 +67,7 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
   );
   const [activeIndex, setActiveIndex] = useState(0);
   const [flashAnim] = useState(() => new Animated.Value(0));
-
-  const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
-  const slotRef = useRef(0);
-  const isDraggingRef = useRef(false);
-  const pauseUntilRef = useRef(0);
-  const recenterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [translateX] = useState(() => new Animated.Value(0));
 
   const isMulti = count > 1;
   const cardWidth = isMulti
@@ -85,7 +80,22 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
     [activeAds, isMulti],
   );
 
-  // Subtle flash sweep animation on visible cards
+  // Refs for gesture handlers & timers (updated inside effects/handlers to satisfy React Compiler)
+  const slotRef = useRef(0);
+  const baseOffsetRef = useRef(0);
+  const dragStartXRef = useRef(0);
+  const touchOriginRef = useRef({ x: 0, y: 0, t: 0 });
+  const isDraggingRef = useRef(false);
+  const pauseUntilRef = useRef(0);
+  const countRef = useRef(count);
+  const stepRef = useRef(step);
+
+  useEffect(() => {
+    countRef.current = count;
+    stepRef.current = step;
+  }, [count, step]);
+
+  // Subtle flash sweep animation on cards
   useEffect(() => {
     if (count === 0) {
       flashAnim.setValue(0);
@@ -111,101 +121,153 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
     return () => loop.stop();
   }, [count, flashAnim]);
 
-  const syncSlotWithoutJump = useCallback(
-    (rawSlot: number) => {
-      if (!isMulti || step <= 0) return;
-      const centered = recenterInfiniteCarouselSlot(rawSlot, count);
-      if (centered !== rawSlot) {
-        slotRef.current = centered;
-        scrollRef.current?.scrollTo({ x: centered * step, animated: false });
-      }
-    },
-    [count, isMulti, step],
-  );
-
-  // Start / re-align carousel in the middle copy whenever ads or width change
+  // Initialize / re-align carousel at middle block whenever ad list or width changes
   useEffect(() => {
-    if (!isMulti) {
+    if (!isMulti || step <= 0) {
       slotRef.current = 0;
+      baseOffsetRef.current = 0;
+      translateX.setValue(0);
       return;
     }
     const startSlot = count;
     slotRef.current = startSlot;
+    baseOffsetRef.current = -(startSlot * step);
+    translateX.setValue(baseOffsetRef.current);
     const frame = requestAnimationFrame(() => {
-      scrollRef.current?.scrollTo({ x: startSlot * step, animated: false });
       setActiveIndex(0);
     });
-    return () => {
-      cancelAnimationFrame(frame);
-    };
-  }, [adsSignature, count, isMulti, step]);
+    return () => cancelAnimationFrame(frame);
+  }, [adsSignature, count, isMulti, step, translateX]);
 
   const animateToSlot = useCallback(
     (nextSlot: number, userInitiated = false) => {
-      if (!isMulti || step <= 0) return;
+      const n = countRef.current;
+      const st = stepRef.current;
+      if (n <= 1 || st <= 0) return;
       if (userInitiated) {
         pauseUntilRef.current = Date.now() + 4500;
       }
-      if (recenterTimerRef.current) {
-        clearTimeout(recenterTimerRef.current);
-        recenterTimerRef.current = null;
-      }
       slotRef.current = nextSlot;
-      setActiveIndex(carouselActiveAdIndex(nextSlot, count));
-      scrollRef.current?.scrollTo({ x: nextSlot * step, animated: true });
-      // Fallback recenter after animated glide completes (Android doesn't always fire onMomentumScrollEnd for programmatic scrollTo)
-      recenterTimerRef.current = setTimeout(() => {
-        syncSlotWithoutJump(slotRef.current);
-      }, 520);
+      setActiveIndex(carouselActiveAdIndex(nextSlot, n));
+      const targetX = -(nextSlot * st);
+      baseOffsetRef.current = targetX;
+      Animated.timing(translateX, {
+        toValue: targetX,
+        duration: 460,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start(({ finished }) => {
+        if (!finished || isDraggingRef.current) return;
+        const recentered = recenterInfiniteCarouselSlot(nextSlot, n);
+        if (recentered !== nextSlot) {
+          slotRef.current = recentered;
+          const centeredX = -(recentered * st);
+          baseOffsetRef.current = centeredX;
+          translateX.setValue(centeredX);
+        }
+      });
     },
-    [count, isMulti, step, syncSlotWithoutJump],
+    [translateX],
   );
 
-  // Smooth Left-to-Right auto-scroll when multiple ads are active
+  const animateToSlotRef = useRef(animateToSlot);
+  useEffect(() => {
+    animateToSlotRef.current = animateToSlot;
+  }, [animateToSlot]);
+
+  // First smooth glide quickly (2.2s) then repeat every 3.4s from Left -> Right
   useEffect(() => {
     if (!isMulti) return;
-    const timer = setInterval(() => {
+    let intervalTimer: ReturnType<typeof setInterval> | null = null;
+    const stepRightward = () => {
       if (isDraggingRef.current) return;
       if (Date.now() < pauseUntilRef.current) return;
-      const nextSlot = stepCarouselLeftToRight(slotRef.current, count);
-      animateToSlot(nextSlot, false);
-    }, AUTO_SLIDE_MS);
-    return () => clearInterval(timer);
-  }, [animateToSlot, count, isMulti]);
-
-  useEffect(() => {
-    return () => {
-      if (recenterTimerRef.current) clearTimeout(recenterTimerRef.current);
+      const n = countRef.current;
+      animateToSlotRef.current(stepCarouselLeftToRight(slotRef.current, n), false);
     };
+    const firstTimer = setTimeout(() => {
+      stepRightward();
+      intervalTimer = setInterval(stepRightward, AUTO_SLIDE_MS);
+    }, FIRST_GLIDE_MS);
+
+    return () => {
+      clearTimeout(firstTimer);
+      if (intervalTimer) clearInterval(intervalTimer);
+    };
+  }, [adsSignature, isMulti]);
+
+  const handleStartCapture = useCallback((e: GestureResponderEvent) => {
+    touchOriginRef.current = {
+      x: e.nativeEvent.pageX,
+      y: e.nativeEvent.pageY,
+      t: Date.now(),
+    };
+    return false;
   }, []);
 
-  const handleScrollSettled = useCallback(
-    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-      if (!isMulti || step <= 0) return;
-      isDraggingRef.current = false;
-      pauseUntilRef.current = Date.now() + 4200;
-      const rawSlot = Math.round(e.nativeEvent.contentOffset.x / step);
-      const clamped = Math.max(0, Math.min(loopedAds.length - 1, rawSlot));
-      slotRef.current = clamped;
-      setActiveIndex(carouselActiveAdIndex(clamped, count));
-      syncSlotWithoutJump(clamped);
+  const shouldSetHorizontalPan = useCallback(
+    (e: GestureResponderEvent) => {
+      if (!isMulti) return false;
+      const dx = e.nativeEvent.pageX - touchOriginRef.current.x;
+      const dy = e.nativeEvent.pageY - touchOriginRef.current.y;
+      return Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.1;
     },
-    [count, isMulti, loopedAds.length, step, syncSlotWithoutJump],
+    [isMulti],
   );
 
+  const handlePanGrant = useCallback(() => {
+    isDraggingRef.current = true;
+    pauseUntilRef.current = Date.now() + 6000;
+    dragStartXRef.current = baseOffsetRef.current;
+    translateX.stopAnimation((val) => {
+      dragStartXRef.current = val;
+    });
+  }, [translateX]);
+
+  const handlePanMove = useCallback(
+    (e: GestureResponderEvent) => {
+      const dx = e.nativeEvent.pageX - touchOriginRef.current.x;
+      translateX.setValue(dragStartXRef.current + dx);
+    },
+    [translateX],
+  );
+
+  const handlePanRelease = useCallback(
+    (e: GestureResponderEvent) => {
+      isDraggingRef.current = false;
+      const dx = e.nativeEvent.pageX - touchOriginRef.current.x;
+      const dt = Math.max(16, Date.now() - touchOriginRef.current.t);
+      const vx = dx / dt; // px per ms
+      const threshold = Math.min(48, cardWidth * 0.16);
+      if (dx > threshold || vx > 0.3) {
+        animateToSlot(stepCarouselLeftToRight(slotRef.current, count), true);
+      } else if (dx < -threshold || vx < -0.3) {
+        animateToSlot(stepCarouselRightToLeft(slotRef.current, count), true);
+      } else {
+        animateToSlot(slotRef.current, true);
+      }
+    },
+    [animateToSlot, cardWidth, count],
+  );
+
+  const handlePanTerminate = useCallback(() => {
+    isDraggingRef.current = false;
+    animateToSlot(slotRef.current, true);
+  }, [animateToSlot]);
+
   const goLeft = useCallback(() => {
-    animateToSlot(stepCarouselRightToLeft(slotRef.current, count), true);
-  }, [animateToSlot, count]);
+    animateToSlot(stepCarouselRightToLeft(slotRef.current, countRef.current), true);
+  }, [animateToSlot]);
 
   const goRight = useCallback(() => {
-    animateToSlot(stepCarouselLeftToRight(slotRef.current, count), true);
-  }, [animateToSlot, count]);
+    animateToSlot(stepCarouselLeftToRight(slotRef.current, countRef.current), true);
+  }, [animateToSlot]);
 
   const selectDot = useCallback(
     (targetIdx: number) => {
-      animateToSlot(count + targetIdx, true);
+      animateToSlot(countRef.current + targetIdx, true);
     },
-    [animateToSlot, count],
+    [animateToSlot],
   );
 
   if (count === 0) {
@@ -277,7 +339,7 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
             pressed && s.pressed,
           ]}
         >
-          <Animated.View style={[s.glow, { opacity: glowOpacity }]} />
+          <Animated.View pointerEvents="none" style={[s.glow, { opacity: glowOpacity }]} />
           {ad.flashStyle !== "none" && (
             <Animated.View
               pointerEvents="none"
@@ -382,29 +444,30 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
       }}
     >
       {isMulti ? (
-        <ScrollView
-          ref={scrollRef}
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          snapToInterval={step}
-          snapToAlignment="start"
-          decelerationRate="fast"
-          disableIntervalMomentum
-          nestedScrollEnabled
-          style={s.carouselScroll}
-          contentContainerStyle={s.carouselContent}
-          onScrollBeginDrag={() => {
-            isDraggingRef.current = true;
-            if (recenterTimerRef.current) {
-              clearTimeout(recenterTimerRef.current);
-              recenterTimerRef.current = null;
-            }
-          }}
-          onScrollEndDrag={handleScrollSettled}
-          onMomentumScrollEnd={handleScrollSettled}
+        <View
+          style={[s.viewport, { width: containerWidth }]}
+          onStartShouldSetResponderCapture={handleStartCapture}
+          onMoveShouldSetResponder={shouldSetHorizontalPan}
+          onMoveShouldSetResponderCapture={shouldSetHorizontalPan}
+          onResponderTerminationRequest={() => false}
+          onResponderGrant={handlePanGrant}
+          onResponderMove={handlePanMove}
+          onResponderRelease={handlePanRelease}
+          onResponderTerminate={handlePanTerminate}
         >
-          {loopedAds.map((ad, idx) => renderAdCard(ad, `${ad.id}-${idx}`, cardWidth))}
-        </ScrollView>
+          <Animated.View
+            style={[
+              s.track,
+              {
+                width: loopedAds.length * step,
+                flexDirection: I18nManager.isRTL ? "row-reverse" : "row",
+                transform: [{ translateX }],
+              },
+            ]}
+          >
+            {loopedAds.map((ad, idx) => renderAdCard(ad, `${ad.id}-${idx}`, cardWidth))}
+          </Animated.View>
+        </View>
       ) : (
         renderAdCard(activeAds[0], activeAds[0].id, cardWidth)
       )}
@@ -452,14 +515,14 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
 
 const s = StyleSheet.create({
   wrap: { gap: 6 },
-  carouselScroll: {
-    direction: "ltr",
+  viewport: {
+    overflow: "hidden",
   },
-  carouselContent: {
+  track: {
+    gap: CARD_GAP,
     alignItems: "stretch",
   },
   slideWrap: {
-    marginRight: CARD_GAP,
     direction: "rtl",
   },
   card: {

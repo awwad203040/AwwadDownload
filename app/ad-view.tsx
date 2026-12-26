@@ -278,7 +278,6 @@ export default function AdLandingScreen() {
               horizontal
               pagingEnabled
               showsHorizontalScrollIndicator={false}
-              style={{ direction: "ltr" }}
               onMomentumScrollEnd={(e) => {
                 const idx = Math.round(e.nativeEvent.contentOffset.x / BANNER_WIDTH);
                 setBannerIndex(Math.max(0, Math.min(allBanners.length - 1, idx)));

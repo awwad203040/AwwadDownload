@@ -15,6 +15,7 @@ import { ScreenContainer } from "@/components/screen-container";
 import {
   fetchRemoteAppControlConfig,
   getCachedAppControlConfig,
+  LIVE_CONTROL_API_BASE_URL,
   loadAppControlConfig,
   subscribeAppControlConfig,
   trackAdClick,
@@ -124,6 +125,7 @@ export default function HomeScreen() {
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState("");
   const [verifyingPin, setVerifyingPin] = useState(false);
+  const [otaDownloading, setOtaDownloading] = useState(false);
   const [otaReady, setOtaReady] = useState(false);
   const [blockedContent, setBlockedContent] = useState(false);
 
@@ -149,29 +151,55 @@ export default function HomeScreen() {
     }).catch(() => undefined);
 
     let lastOtaCheckAt = 0;
+    let pendingOtaReload = false;
     const OTA_AUTO_RELOAD_KEY = "awadload.ota-auto-reload-at.v1";
+
+    const tryApplyReload = async () => {
+      if (operationLock.current || AppState.currentState !== "active") {
+        pendingOtaReload = true;
+        return;
+      }
+      try {
+        const prevRaw = await AsyncStorage.getItem(OTA_AUTO_RELOAD_KEY);
+        const prevAt = Number(prevRaw || "0");
+        if (prevAt > 0 && Date.now() - prevAt < 60_000) return;
+        pendingOtaReload = false;
+        await AsyncStorage.setItem(OTA_AUTO_RELOAD_KEY, String(Date.now()));
+        await Updates.reloadAsync();
+      } catch {
+        // Keep top update banner visible for manual tap if auto-reload fails
+      }
+    };
+
     const checkOtaSilently = () => {
       if (Platform.OS === "web" || __DEV__) return;
+      if (pendingOtaReload) {
+        void tryApplyReload();
+        return;
+      }
       const now = Date.now();
-      if (now - lastOtaCheckAt < 30_000) return;
+      if (now - lastOtaCheckAt < 15_000) return;
       lastOtaCheckAt = now;
-      void stageAvailableUpdateSilently(Updates).then(async (outcome) => {
+      void stageAvailableUpdateSilently(
+        Updates,
+        () => setOtaDownloading(true),
+        (msg) => {
+          setOtaDownloading(false);
+          void fetch(`${LIVE_CONTROL_API_BASE_URL}/api/client-log`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ tag: "ota", step: "fetch-fail", msg }),
+          }).catch(() => undefined);
+        },
+      ).then(async (outcome) => {
+        setOtaDownloading(false);
         if (outcome !== "ready") return;
         setOtaReady(true);
-        if (operationLock.current) return;
-        try {
-          const prevRaw = await AsyncStorage.getItem(OTA_AUTO_RELOAD_KEY);
-          const prevAt = Number(prevRaw || "0");
-          if (prevAt > 0 && Date.now() - prevAt < 90_000) return;
-          await AsyncStorage.setItem(OTA_AUTO_RELOAD_KEY, String(Date.now()));
-          await Updates.reloadAsync();
-        } catch {
-          // Keep top update banner visible for manual tap if auto-reload fails
-        }
+        await tryApplyReload();
       });
     };
 
-    const otaTimer = setTimeout(checkOtaSilently, 800);
+    const otaTimer = setTimeout(checkOtaSilently, 300);
     const adPollTimer = setInterval(() => {
       if (AppState.currentState === "active") {
         void fetchRemoteAppControlConfig();
@@ -684,6 +712,12 @@ export default function HomeScreen() {
         </View>
 
         {/* Top OTA Update Banner (Always visible without scrolling) */}
+        {otaDownloading && !otaReady && (
+          <View style={s.otaPill}>
+            <ActivityIndicator size="small" color={C.greenDark} />
+            <Text style={s.otaPillText}>جارٍ تنزيل تحديث جديد للتطبيق تلقائيًا…</Text>
+          </View>
+        )}
         {otaReady && (
           <Pressable
             onPress={() => void Updates.reloadAsync().catch(() => undefined)}

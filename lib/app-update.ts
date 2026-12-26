@@ -67,14 +67,18 @@ export type StageUpdateOutcome =
  */
 export async function stageAvailableUpdateSilently(
   updates: AppUpdatesModule,
+  onDownloading?: () => void,
+  onError?: (message: string) => void,
 ): Promise<StageUpdateOutcome> {
   if (!updates.isEnabled) return "disabled";
   try {
     const check = await updates.checkForUpdateAsync();
     if (!check.isAvailable) return "up-to-date";
+    onDownloading?.();
     const fetched = await updates.fetchUpdateAsync();
     return fetched.isNew ? "ready" : "up-to-date";
-  } catch {
+  } catch (err) {
+    onError?.(err instanceof Error ? err.message : "unknown_ota_error");
     return "failed";
   }
 }
