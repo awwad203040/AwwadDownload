@@ -18,11 +18,19 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { VideoView, useVideoPlayer } from "expo-video";
 import { ScreenContainer } from "@/components/screen-container";
 import {
+  fetchRemoteAppControlConfig,
   getCachedAppControlConfig,
   loadAppControlConfig,
   subscribeAppControlConfig,
 } from "@/lib/app-control";
-import type { AdBannerItem, AppControlConfig } from "@/shared/app-control";
+import {
+  adContentTypeLabel,
+  DEFAULT_ADVERTISER_WHATSAPP,
+  isVideoMediaUrl,
+  normalizeWhatsAppDigits,
+  type AdBannerItem,
+  type AppControlConfig,
+} from "@/shared/app-control";
 
 const C = {
   ink: "#152F35",
@@ -38,17 +46,6 @@ const C = {
 const SCREEN_WIDTH = Dimensions.get("window").width;
 const BANNER_WIDTH = Math.max(260, SCREEN_WIDTH - 32);
 
-function isVideoMediaUrl(uri: string): boolean {
-  const clean = uri.split("?")[0]?.split("#")[0]?.toLowerCase() || "";
-  return /\.(mp4|mov|m4v|webm|m3u8|3gp|mkv)$/i.test(clean);
-}
-
-function normalizeWhatsAppDigits(phone: string): string {
-  const digits = phone.replace(/[^\d]/g, "");
-  if (digits.startsWith("00")) return digits.slice(2);
-  return digits;
-}
-
 function FlashVideoPlayer({ uri }: { uri: string }) {
   const player = useVideoPlayer(uri, (instance) => {
     instance.loop = true;
@@ -62,6 +59,7 @@ function FlashVideoPlayer({ uri }: { uri: string }) {
         player={player}
         style={s.videoBox}
         nativeControls
+        fullscreenOptions={{ enable: true }}
         contentFit="contain"
       />
     </View>
@@ -81,7 +79,7 @@ export default function AdLandingScreen() {
 
   useEffect(() => {
     const unsub = subscribeAppControlConfig((cfg) => setConfig(cfg));
-    void loadAppControlConfig();
+    void loadAppControlConfig().then(() => fetchRemoteAppControlConfig());
     return unsub;
   }, []);
 
@@ -157,8 +155,9 @@ export default function AdLandingScreen() {
 
   const accent = ad.accentColor || "#0F5C4E";
   const hasFlashMedia = !!ad.flashMediaUrl;
-  const flashIsVideo = hasFlashMedia && isVideoMediaUrl(ad.flashMediaUrl);
-  const waDigits = ad.contactPhone ? normalizeWhatsAppDigits(ad.contactPhone) : "";
+  const flashIsVideo = hasFlashMedia && (ad.adType === "video" || isVideoMediaUrl(ad.flashMediaUrl));
+  const waPhone = ad.contactPhone || (ad.id === "ad-default-promo" ? DEFAULT_ADVERTISER_WHATSAPP : "");
+  const waDigits = waPhone ? normalizeWhatsAppDigits(waPhone) : "";
 
   const flashGlowOpacity = flashAnim.interpolate({
     inputRange: [0, 1],
@@ -231,7 +230,7 @@ export default function AdLandingScreen() {
                 size={13}
                 color="#FEF08A"
               />
-              <Text style={s.heroBadgeText}>{ad.badgeText || "إعلان"}</Text>
+              <Text style={s.heroBadgeText}>{ad.badgeText || adContentTypeLabel(ad.adType)}</Text>
             </View>
             {!!ad.advertiserName && (
               <Text style={s.advertiserLabel} numberOfLines={1}>{ad.advertiserName}</Text>
@@ -242,14 +241,15 @@ export default function AdLandingScreen() {
           {!!ad.subtitle && <Text style={s.heroSubtitle}>{ad.subtitle}</Text>}
         </View>
 
-        {/* Flash Media Section (Video MP4 or Animated GIF/Image) */}
+        {/* Flash Media Section (Video MP4 or Animated GIF/Image — uncropped) */}
         {hasFlashMedia && (
           <View style={[s.sectionCard, ad.flashStyle === "neon" && { borderColor: accent, borderWidth: 2 }]}>
             <View style={s.sectionHeader}>
               <View style={s.sectionPill}>
                 <MaterialCommunityIcons name="lightning-bolt" size={14} color={C.greenDark} />
-                <Text style={s.sectionPillText}>{flashIsVideo ? "فلاش / فيديو إعلاني" : "فلاش متحرك"}</Text>
+                <Text style={s.sectionPillText}>{flashIsVideo ? "فيديو الإعلان الكامل" : "صورة / فلاش الإعلان"}</Text>
               </View>
+              {!flashIsVideo && <Text style={s.zoomHint}>اضغط للتكبير</Text>}
             </View>
             {flashIsVideo ? (
               <FlashVideoPlayer uri={ad.flashMediaUrl} />
@@ -258,24 +258,27 @@ export default function AdLandingScreen() {
                 <Image
                   source={{ uri: ad.flashMediaUrl }}
                   style={s.flashImage}
-                  contentFit="cover"
+                  contentFit="contain"
                 />
               </Pressable>
             )}
           </View>
         )}
 
-        {/* Promotional Banners Gallery */}
+        {/* Promotional Banners / Full Images Gallery (uncropped contain) */}
         {allBanners.length > 0 ? (
           <View style={s.bannersSection}>
             <View style={s.sectionHeader}>
-              <Text style={s.sectionTitle}>البنرات الإعلانية ({allBanners.length})</Text>
-              <Text style={s.zoomHint}>اضغط على البانر للتكبير</Text>
+              <Text style={s.sectionTitle}>
+                {allBanners.length > 1 ? `البنرات والصور الكاملة (${allBanners.length})` : "صورة / بنر الإعلان الكامل"}
+              </Text>
+              <Text style={s.zoomHint}>اضغط للتكبير بملء الشاشة</Text>
             </View>
             <ScrollView
               horizontal
               pagingEnabled
               showsHorizontalScrollIndicator={false}
+              style={{ direction: "ltr" }}
               onMomentumScrollEnd={(e) => {
                 const idx = Math.round(e.nativeEvent.contentOffset.x / BANNER_WIDTH);
                 setBannerIndex(Math.max(0, Math.min(allBanners.length - 1, idx)));
@@ -287,7 +290,7 @@ export default function AdLandingScreen() {
                   onPress={() => setZoomUri(uri)}
                   style={s.bannerSlide}
                 >
-                  <Image source={{ uri }} style={s.bannerImage} contentFit="cover" />
+                  <Image source={{ uri }} style={s.bannerImage} contentFit="contain" />
                 </Pressable>
               ))}
             </ScrollView>
@@ -300,28 +303,27 @@ export default function AdLandingScreen() {
             )}
           </View>
         ) : !hasFlashMedia ? (
-          /* Built-in Animated Flash Showcase Poster when no external banner URL was supplied yet */
+          /* Full Text Showcase Card for text-only ads */
           <Animated.View
             style={[
               s.builtInPoster,
               {
                 borderColor: accent,
-                opacity: ad.flashStyle === "pulse" ? flashAnim.interpolate({ inputRange: [0, 1], outputRange: [0.9, 1] }) : 1,
+                opacity: ad.flashStyle === "pulse" ? flashAnim.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1] }) : 1,
               },
             ]}
           >
             <View style={[s.posterIconCircle, { backgroundColor: `${accent}18` }]}>
-              <MaterialCommunityIcons name="star-shooting-outline" size={34} color={accent} />
+              <MaterialCommunityIcons name="text-box-check-outline" size={32} color={accent} />
             </View>
             <Text style={s.posterTitle}>{ad.title}</Text>
-            <Text style={s.posterSub}>
-              {ad.subtitle || "مساحة جاهزة لعرض البنرات والفلاش الدعائي والعروض الخاصة"}
-            </Text>
+            {!!ad.subtitle && <Text style={s.posterSub}>{ad.subtitle}</Text>}
+            {!!ad.fullDescription && <Text style={s.posterBody}>{ad.fullDescription}</Text>}
           </Animated.View>
         ) : null}
 
-        {/* Full Ad Details */}
-        {!!ad.fullDescription && (
+        {/* Full Ad Details when media is present */}
+        {(hasFlashMedia || allBanners.length > 0) && !!ad.fullDescription && (
           <View style={s.sectionCard}>
             <Text style={s.sectionTitle}>تفاصيل الإعلان</Text>
             <Text style={s.fullDescText}>{ad.fullDescription}</Text>
@@ -362,7 +364,7 @@ export default function AdLandingScreen() {
               {!!waDigits && (
                 <Pressable onPress={handleOpenWhatsApp} style={({ pressed }) => [s.waBtn, pressed && s.pressed]}>
                   <MaterialCommunityIcons name="whatsapp" size={18} color={C.white} />
-                  <Text style={s.contactBtnText}>واتساب: {ad.contactPhone}</Text>
+                  <Text style={s.contactBtnText}>واتساب: {waPhone}</Text>
                 </Pressable>
               )}
               {!!ad.contactPhone && (
@@ -374,7 +376,7 @@ export default function AdLandingScreen() {
             </View>
           )}
 
-          {!ad.targetUrl && !ad.contactPhone && (
+          {!ad.targetUrl && !waPhone && (
             <Pressable
               onPress={() => {
                 const msg = encodeURIComponent("مرحبًا، أرغب في الإعلان داخل تطبيق عواد تحميل");
@@ -517,17 +519,17 @@ const s = StyleSheet.create({
   zoomHint: { color: C.muted, fontSize: 10 },
 
   videoWrap: { borderRadius: 14, overflow: "hidden", backgroundColor: "#091817" },
-  videoBox: { width: "100%", height: 220 },
-  flashImageWrap: { borderRadius: 14, overflow: "hidden", backgroundColor: "#EEF4F0" },
-  flashImage: { width: "100%", height: 215 },
+  videoBox: { width: "100%", height: 250 },
+  flashImageWrap: { borderRadius: 14, overflow: "hidden", backgroundColor: "#0D1E1B" },
+  flashImage: { width: "100%", height: 265 },
 
   bannersSection: { gap: 9 },
   bannerSlide: {
     width: BANNER_WIDTH,
-    height: 195,
+    height: 260,
     borderRadius: 18,
     overflow: "hidden",
-    backgroundColor: "#E4ECE8",
+    backgroundColor: "#EAF1ED",
     borderWidth: 1,
     borderColor: C.line,
   },
@@ -553,6 +555,17 @@ const s = StyleSheet.create({
   },
   posterTitle: { color: C.ink, fontSize: 16, fontWeight: "800", textAlign: "center" },
   posterSub: { color: C.muted, fontSize: 12, lineHeight: 19, textAlign: "center" },
+  posterBody: {
+    width: "100%",
+    marginTop: 4,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: C.line,
+    color: C.ink,
+    fontSize: 13.5,
+    lineHeight: 23,
+    textAlign: "right",
+  },
 
   fullDescText: { color: C.ink, fontSize: 13, lineHeight: 22, textAlign: "right" },
 

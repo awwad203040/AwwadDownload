@@ -1,16 +1,37 @@
-import { useEffect, useMemo, useState } from "react";
-import { Animated, Easing, Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Animated,
+  Dimensions,
+  Easing,
+  Linking,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
 import { getControlApiBaseUrl } from "@/lib/app-control";
 import {
+  adContentTypeLabel,
+  carouselActiveAdIndex,
   DEFAULT_ADVERTISER_WHATSAPP,
   isAdCurrentlyVisible,
+  isVideoMediaUrl,
   normalizeWhatsAppDigits,
+  recenterInfiniteCarouselSlot,
+  stepCarouselLeftToRight,
+  stepCarouselRightToLeft,
   type AdBannerItem,
 } from "@/shared/app-control";
+
+const CARD_GAP = 10;
+const AUTO_SLIDE_MS = 3800;
 
 async function openSubmitAdPage() {
   const url = `${getControlApiBaseUrl()}/submit-ad`;
@@ -38,21 +59,35 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
     () => ads.filter((ad) => isAdCurrentlyVisible(ad) && ad.placement === placement),
     [ads, placement],
   );
-  const [index, setIndex] = useState(0);
+  const count = activeAds.length;
+  const adsSignature = useMemo(() => activeAds.map((a) => a.id).join("|"), [activeAds]);
+
+  const [containerWidth, setContainerWidth] = useState(() =>
+    Math.max(260, Dimensions.get("window").width - 28),
+  );
+  const [activeIndex, setActiveIndex] = useState(0);
   const [flashAnim] = useState(() => new Animated.Value(0));
 
-  useEffect(() => {
-    if (activeAds.length <= 1) return;
-    const timer = setInterval(() => {
-      setIndex((prev) => (prev + 1) % activeAds.length);
-    }, 6000);
-    return () => clearInterval(timer);
-  }, [activeAds.length]);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+  const slotRef = useRef(0);
+  const isDraggingRef = useRef(false);
+  const pauseUntilRef = useRef(0);
+  const recenterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const current = activeAds.length > 0 ? (activeAds[index % activeAds.length] ?? activeAds[0]) : undefined;
+  const isMulti = count > 1;
+  const cardWidth = isMulti
+    ? Math.max(220, Math.round(containerWidth * 0.9))
+    : Math.max(220, containerWidth);
+  const step = cardWidth + CARD_GAP;
 
+  const loopedAds = useMemo(
+    () => (isMulti ? [...activeAds, ...activeAds, ...activeAds] : activeAds),
+    [activeAds, isMulti],
+  );
+
+  // Subtle flash sweep animation on visible cards
   useEffect(() => {
-    if (!current || current.flashStyle === "none") {
+    if (count === 0) {
       flashAnim.setValue(0);
       return;
     }
@@ -60,13 +95,13 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
       Animated.sequence([
         Animated.timing(flashAnim, {
           toValue: 1,
-          duration: current.flashStyle === "ticker" ? 900 : 1200,
+          duration: 1200,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: true,
         }),
         Animated.timing(flashAnim, {
           toValue: 0,
-          duration: current.flashStyle === "ticker" ? 900 : 1200,
+          duration: 1200,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: true,
         }),
@@ -74,9 +109,106 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
     );
     loop.start();
     return () => loop.stop();
-  }, [current, flashAnim]);
+  }, [count, flashAnim]);
 
-  if (!current) {
+  const syncSlotWithoutJump = useCallback(
+    (rawSlot: number) => {
+      if (!isMulti || step <= 0) return;
+      const centered = recenterInfiniteCarouselSlot(rawSlot, count);
+      if (centered !== rawSlot) {
+        slotRef.current = centered;
+        scrollRef.current?.scrollTo({ x: centered * step, animated: false });
+      }
+    },
+    [count, isMulti, step],
+  );
+
+  // Start / re-align carousel in the middle copy whenever ads or width change
+  useEffect(() => {
+    if (!isMulti) {
+      slotRef.current = 0;
+      return;
+    }
+    const startSlot = count;
+    slotRef.current = startSlot;
+    const frame = requestAnimationFrame(() => {
+      scrollRef.current?.scrollTo({ x: startSlot * step, animated: false });
+      setActiveIndex(0);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+    };
+  }, [adsSignature, count, isMulti, step]);
+
+  const animateToSlot = useCallback(
+    (nextSlot: number, userInitiated = false) => {
+      if (!isMulti || step <= 0) return;
+      if (userInitiated) {
+        pauseUntilRef.current = Date.now() + 4500;
+      }
+      if (recenterTimerRef.current) {
+        clearTimeout(recenterTimerRef.current);
+        recenterTimerRef.current = null;
+      }
+      slotRef.current = nextSlot;
+      setActiveIndex(carouselActiveAdIndex(nextSlot, count));
+      scrollRef.current?.scrollTo({ x: nextSlot * step, animated: true });
+      // Fallback recenter after animated glide completes (Android doesn't always fire onMomentumScrollEnd for programmatic scrollTo)
+      recenterTimerRef.current = setTimeout(() => {
+        syncSlotWithoutJump(slotRef.current);
+      }, 520);
+    },
+    [count, isMulti, step, syncSlotWithoutJump],
+  );
+
+  // Smooth Left-to-Right auto-scroll when multiple ads are active
+  useEffect(() => {
+    if (!isMulti) return;
+    const timer = setInterval(() => {
+      if (isDraggingRef.current) return;
+      if (Date.now() < pauseUntilRef.current) return;
+      const nextSlot = stepCarouselLeftToRight(slotRef.current, count);
+      animateToSlot(nextSlot, false);
+    }, AUTO_SLIDE_MS);
+    return () => clearInterval(timer);
+  }, [animateToSlot, count, isMulti]);
+
+  useEffect(() => {
+    return () => {
+      if (recenterTimerRef.current) clearTimeout(recenterTimerRef.current);
+    };
+  }, []);
+
+  const handleScrollSettled = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (!isMulti || step <= 0) return;
+      isDraggingRef.current = false;
+      pauseUntilRef.current = Date.now() + 4200;
+      const rawSlot = Math.round(e.nativeEvent.contentOffset.x / step);
+      const clamped = Math.max(0, Math.min(loopedAds.length - 1, rawSlot));
+      slotRef.current = clamped;
+      setActiveIndex(carouselActiveAdIndex(clamped, count));
+      syncSlotWithoutJump(clamped);
+    },
+    [count, isMulti, loopedAds.length, step, syncSlotWithoutJump],
+  );
+
+  const goLeft = useCallback(() => {
+    animateToSlot(stepCarouselRightToLeft(slotRef.current, count), true);
+  }, [animateToSlot, count]);
+
+  const goRight = useCallback(() => {
+    animateToSlot(stepCarouselLeftToRight(slotRef.current, count), true);
+  }, [animateToSlot, count]);
+
+  const selectDot = useCallback(
+    (targetIdx: number) => {
+      animateToSlot(count + targetIdx, true);
+    },
+    [animateToSlot, count],
+  );
+
+  if (count === 0) {
     if (!showSubmitButton) return null;
     return (
       <View style={s.wrap}>
@@ -92,134 +224,215 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
     );
   }
 
-  const hasBackPageContent =
-    current.openMode !== "direct" ||
-    !!current.fullDescription ||
-    (current.banners && current.banners.length > 0) ||
-    !!current.flashMediaUrl;
+  const safeActiveIndex = count > 0 ? activeIndex % count : 0;
 
-  const waPhone = current.contactPhone || (current.id === "ad-default-promo" ? DEFAULT_ADVERTISER_WHATSAPP : "");
-  const waDigits = waPhone ? normalizeWhatsAppDigits(waPhone) : "";
-
-  const handlePress = () => {
-    onPressAd?.(current);
-    if (current.openMode === "direct" && current.targetUrl) {
-      void Linking.openURL(current.targetUrl).catch(() => undefined);
+  const handlePressAd = (ad: AdBannerItem) => {
+    onPressAd?.(ad);
+    if (ad.openMode === "direct" && ad.targetUrl) {
+      void Linking.openURL(ad.targetUrl).catch(() => undefined);
       return;
     }
-    router.push({ pathname: "/ad-view", params: { id: current.id } } as never);
+    router.push({ pathname: "/ad-view", params: { id: ad.id } } as never);
   };
 
-  const handlePressWhatsApp = (e: { stopPropagation?: () => void }) => {
+  const handlePressWhatsApp = (ad: AdBannerItem, e: { stopPropagation?: () => void }) => {
     e.stopPropagation?.();
+    const waPhone = ad.contactPhone || (ad.id === "ad-default-promo" ? DEFAULT_ADVERTISER_WHATSAPP : "");
+    const waDigits = waPhone ? normalizeWhatsAppDigits(waPhone) : "";
     if (!waDigits) return;
-    onPressAd?.(current);
-    const msg = encodeURIComponent(`مرحبًا، أتواصل بخصوص الإعلان: ${current.title}`);
+    onPressAd?.(ad);
+    const msg = encodeURIComponent(`مرحبًا، أتواصل بخصوص الإعلان: ${ad.title}`);
     void Linking.openURL(`https://wa.me/${waDigits}?text=${msg}`).catch(() => undefined);
   };
 
-  const thumbUri = current.imageUrl || current.banners?.[0] || "";
   const glowOpacity = flashAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: current.flashStyle === "neon" ? [0.15, 0.5] : [0.08, 0.28],
+    outputRange: [0.08, 0.3],
   });
   const sweepTranslate = flashAnim.interpolate({
     inputRange: [0, 1],
     outputRange: [-140, 260],
   });
 
-  return (
-    <View style={s.wrap}>
-      <Pressable
-        onPress={handlePress}
-        style={({ pressed }) => [
-          s.card,
-          { backgroundColor: current.accentColor || "#0F5C4E" },
-          current.flashStyle === "neon" && s.neonBorder,
-          pressed && s.pressed,
-        ]}
-      >
-        <Animated.View style={[s.glow, { opacity: glowOpacity }]} />
-        {current.flashStyle !== "none" && (
-          <Animated.View
-            pointerEvents="none"
-            style={[s.flashSweep, { transform: [{ translateX: sweepTranslate }, { rotate: "18deg" }] }]}
-          />
-        )}
-        {!!thumbUri && (
-          <View style={s.bannerImageWrap}>
-            <Image source={{ uri: thumbUri }} style={s.bannerImage} contentFit="cover" />
-          </View>
-        )}
+  const renderAdCard = (ad: AdBannerItem, key: string, widthPx: number) => {
+    const thumbUri = ad.imageUrl || ad.banners?.[0] || "";
+    const hasFlashMedia = !!ad.flashMediaUrl;
+    const flashIsVideo = hasFlashMedia && (ad.adType === "video" || isVideoMediaUrl(ad.flashMediaUrl));
+    const displayThumb = thumbUri || (!flashIsVideo && hasFlashMedia ? ad.flashMediaUrl : "");
+    const bannerCount = ad.banners?.length || (ad.imageUrl ? 1 : 0);
+    const typeText = ad.badgeText || (ad.adType ? adContentTypeLabel(ad.adType) : "إعلان");
+    const waPhone = ad.contactPhone || (ad.id === "ad-default-promo" ? DEFAULT_ADVERTISER_WHATSAPP : "");
+    const waDigits = waPhone ? normalizeWhatsAppDigits(waPhone) : "";
+    const hasBackPageContent =
+      ad.openMode !== "direct" || !!ad.fullDescription || bannerCount > 0 || hasFlashMedia;
 
-        <View style={s.row}>
-          <View style={s.ctaPill}>
-            <MaterialCommunityIcons
-              name={
-                current.openMode === "direct" && current.targetUrl
-                  ? "open-in-new"
-                  : current.flashMediaUrl
-                    ? "play-circle-outline"
-                    : hasBackPageContent
-                      ? "lightning-bolt"
-                      : "bullhorn-outline"
-              }
-              size={14}
-              color="#0F463B"
+    return (
+      <View key={key} style={[s.slideWrap, { width: widthPx }]}>
+        <Pressable
+          onPress={() => handlePressAd(ad)}
+          style={({ pressed }) => [
+            s.card,
+            { backgroundColor: ad.accentColor || "#0F5C4E" },
+            ad.flashStyle === "neon" && s.neonBorder,
+            pressed && s.pressed,
+          ]}
+        >
+          <Animated.View style={[s.glow, { opacity: glowOpacity }]} />
+          {ad.flashStyle !== "none" && (
+            <Animated.View
+              pointerEvents="none"
+              style={[s.flashSweep, { transform: [{ translateX: sweepTranslate }, { rotate: "18deg" }] }]}
             />
-            <Text style={s.ctaText} numberOfLines={1}>{current.ctaText || "عرض الإعلان"}</Text>
-          </View>
+          )}
 
-          <View style={s.copy}>
-            <View style={s.badgeRow}>
-              <View style={s.badge}>
-                <Text style={s.badgeText}>{current.badgeText || "إعلان"}</Text>
-              </View>
-              <Text style={s.title} numberOfLines={2}>{current.title}</Text>
+          {!!displayThumb ? (
+            <View style={s.bannerImageWrap}>
+              <Image source={{ uri: displayThumb }} style={s.bannerImage} contentFit="cover" />
+              {bannerCount > 1 && (
+                <View style={s.mediaTag}>
+                  <MaterialCommunityIcons name="image-multiple-outline" size={11} color="#FFFFFF" />
+                  <Text style={s.mediaTagText}>{bannerCount} صور</Text>
+                </View>
+              )}
+              {flashIsVideo && (
+                <View style={[s.mediaTag, { left: 8, right: undefined }]}>
+                  <MaterialCommunityIcons name="play-circle-outline" size={11} color="#FFFFFF" />
+                  <Text style={s.mediaTagText}>فيديو</Text>
+                </View>
+              )}
             </View>
-            {!!current.subtitle && (
-              <Text style={s.subtitle} numberOfLines={2}>{current.subtitle}</Text>
+          ) : flashIsVideo ? (
+            <View style={s.videoThumbWrap}>
+              <View style={s.videoPlayCircle}>
+                <MaterialCommunityIcons name="play" size={24} color="#FFFFFF" />
+              </View>
+              <Text style={s.videoThumbText}>فيديو إعلاني — اضغط للمشاهدة بالكامل</Text>
+            </View>
+          ) : null}
+
+          <View style={s.row}>
+            <View style={s.ctaPill}>
+              <MaterialCommunityIcons
+                name={
+                  ad.openMode === "direct" && ad.targetUrl
+                    ? "open-in-new"
+                    : flashIsVideo
+                      ? "play-circle-outline"
+                      : hasBackPageContent
+                        ? "fullscreen"
+                        : "bullhorn-outline"
+                }
+                size={14}
+                color="#0F463B"
+              />
+              <Text style={s.ctaText} numberOfLines={1}>{ad.ctaText || "عرض الإعلان"}</Text>
+            </View>
+
+            <View style={s.copy}>
+              <View style={s.badgeRow}>
+                <View style={s.badge}>
+                  <Text style={s.badgeText}>{typeText}</Text>
+                </View>
+                <Text style={s.title} numberOfLines={2}>{ad.title}</Text>
+              </View>
+              {!!ad.subtitle && (
+                <Text style={s.subtitle} numberOfLines={2}>{ad.subtitle}</Text>
+              )}
+            </View>
+
+            {!displayThumb && !flashIsVideo && (
+              <View style={s.iconBox}>
+                <MaterialCommunityIcons
+                  name={ad.flashStyle === "none" ? "bullhorn-variant-outline" : "flash"}
+                  size={24}
+                  color="#FFFFFF"
+                />
+              </View>
             )}
           </View>
 
-          {!thumbUri && (
-            <View style={s.iconBox}>
-              <MaterialCommunityIcons
-                name={current.flashStyle === "none" ? "bullhorn-variant-outline" : "flash"}
-                size={24}
-                color="#FFFFFF"
-              />
-            </View>
-          )}
-        </View>
-
-        {!!waDigits && (
-          <Pressable
-            onPress={handlePressWhatsApp}
-            hitSlop={4}
-            style={({ pressed }) => [s.waBar, pressed && s.pressed]}
-          >
-            <MaterialCommunityIcons name="whatsapp" size={16} color="#86EFAC" />
-            <Text style={s.waBarText} numberOfLines={1}>
-              واتساب للتواصل والإعلان: {waPhone}
-            </Text>
-            <View style={s.waChip}>
-              <Text style={s.waChipText}>مراسلة</Text>
-            </View>
-          </Pressable>
-        )}
-      </Pressable>
-
-      {activeAds.length > 1 && (
-        <View style={s.dots}>
-          {activeAds.map((ad, i) => (
+          {!!waDigits && (
             <Pressable
-              key={ad.id}
-              onPress={() => setIndex(i)}
-              hitSlop={6}
-              style={[s.dot, i === index % activeAds.length && s.dotActive]}
-            />
-          ))}
+              onPress={(e) => handlePressWhatsApp(ad, e)}
+              hitSlop={4}
+              style={({ pressed }) => [s.waBar, pressed && s.pressed]}
+            >
+              <MaterialCommunityIcons name="whatsapp" size={16} color="#86EFAC" />
+              <Text style={s.waBarText} numberOfLines={1}>
+                واتساب للتواصل والإعلان: {waPhone}
+              </Text>
+              <View style={s.waChip}>
+                <Text style={s.waChipText}>مراسلة</Text>
+              </View>
+            </Pressable>
+          )}
+        </Pressable>
+      </View>
+    );
+  };
+
+  return (
+    <View
+      style={s.wrap}
+      onLayout={(e) => {
+        const w = Math.floor(e.nativeEvent.layout.width);
+        if (w > 180 && Math.abs(w - containerWidth) > 2) {
+          setContainerWidth(w);
+        }
+      }}
+    >
+      {isMulti ? (
+        <ScrollView
+          ref={scrollRef}
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          snapToInterval={step}
+          snapToAlignment="start"
+          decelerationRate="fast"
+          disableIntervalMomentum
+          nestedScrollEnabled
+          style={s.carouselScroll}
+          contentContainerStyle={s.carouselContent}
+          onScrollBeginDrag={() => {
+            isDraggingRef.current = true;
+            if (recenterTimerRef.current) {
+              clearTimeout(recenterTimerRef.current);
+              recenterTimerRef.current = null;
+            }
+          }}
+          onScrollEndDrag={handleScrollSettled}
+          onMomentumScrollEnd={handleScrollSettled}
+        >
+          {loopedAds.map((ad, idx) => renderAdCard(ad, `${ad.id}-${idx}`, cardWidth))}
+        </ScrollView>
+      ) : (
+        renderAdCard(activeAds[0], activeAds[0].id, cardWidth)
+      )}
+
+      {isMulti && (
+        <View style={s.controlsBar}>
+          <Pressable onPress={goRight} hitSlop={6} style={({ pressed }) => [s.navBtn, pressed && s.pressed]}>
+            <MaterialCommunityIcons name="chevron-right" size={16} color="#0F6656" />
+          </Pressable>
+
+          <View style={s.dots}>
+            {activeAds.map((ad, i) => (
+              <Pressable
+                key={ad.id}
+                onPress={() => selectDot(i)}
+                hitSlop={6}
+                style={[s.dot, i === safeActiveIndex && s.dotActive]}
+              />
+            ))}
+          </View>
+
+          <Text style={s.counterText}>
+            {safeActiveIndex + 1} / {count}
+          </Text>
+
+          <Pressable onPress={goLeft} hitSlop={6} style={({ pressed }) => [s.navBtn, pressed && s.pressed]}>
+            <MaterialCommunityIcons name="chevron-left" size={16} color="#0F6656" />
+          </Pressable>
         </View>
       )}
 
@@ -239,6 +452,16 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
 
 const s = StyleSheet.create({
   wrap: { gap: 6 },
+  carouselScroll: {
+    direction: "ltr",
+  },
+  carouselContent: {
+    alignItems: "stretch",
+  },
+  slideWrap: {
+    marginRight: CARD_GAP,
+    direction: "rtl",
+  },
   card: {
     borderRadius: 18,
     paddingHorizontal: 14,
@@ -251,6 +474,7 @@ const s = StyleSheet.create({
     shadowRadius: 10,
     shadowOffset: { width: 0, height: 4 },
     elevation: 3,
+    direction: "rtl",
   },
   neonBorder: {
     borderWidth: 1.5,
@@ -281,11 +505,47 @@ const s = StyleSheet.create({
     overflow: "hidden",
     marginBottom: 10,
     backgroundColor: "#FFFFFF20",
+    position: "relative",
   },
   bannerImage: {
     width: "100%",
     height: "100%",
   },
+  mediaTag: {
+    position: "absolute",
+    top: 7,
+    right: 7,
+    flexDirection: "row-reverse",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: "rgba(9, 24, 21, 0.72)",
+    borderRadius: 8,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+  },
+  mediaTagText: { color: "#FFFFFF", fontSize: 10, fontWeight: "800" },
+  videoThumbWrap: {
+    width: "100%",
+    height: 104,
+    borderRadius: 12,
+    marginBottom: 10,
+    backgroundColor: "rgba(8, 22, 19, 0.52)",
+    borderWidth: 1,
+    borderColor: "#FFFFFF28",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  videoPlayCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: "rgba(21, 134, 109, 0.92)",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingLeft: 2,
+  },
+  videoThumbText: { color: "#ECFDF5", fontSize: 11, fontWeight: "800" },
   row: { flexDirection: "row-reverse", alignItems: "center", gap: 11 },
   iconBox: {
     width: 50,
@@ -333,9 +593,31 @@ const s = StyleSheet.create({
     paddingVertical: 4.5,
   },
   waChipText: { color: "#FFFFFF", fontSize: 11, fontWeight: "800" },
-  dots: { flexDirection: "row-reverse", justifyContent: "center", gap: 6 },
+  controlsBar: {
+    flexDirection: "row-reverse",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingVertical: 2,
+  },
+  navBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: "#E8F5EF",
+    borderWidth: 1,
+    borderColor: "#B7DFCE",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  dots: { flexDirection: "row-reverse", justifyContent: "center", alignItems: "center", gap: 5 },
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: "#C5D5CD" },
   dotActive: { width: 18, backgroundColor: "#15866D" },
+  counterText: {
+    color: "#4F6B64",
+    fontSize: 10.5,
+    fontWeight: "800",
+  },
   submitAdBtn: {
     flexDirection: "row-reverse",
     alignItems: "center",

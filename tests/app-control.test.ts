@@ -1,18 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
   buildWhatsAppSubmissionMessage,
+  carouselActiveAdIndex,
   computeExpiresAtIso,
   DEFAULT_ADVERTISER_WHATSAPP,
   DEFAULT_APP_CONTROL_CONFIG,
   isAdCurrentlyVisible,
+  isVideoMediaUrl,
   normalizeAppControlConfig,
   normalizeWhatsAppDigits,
+  recenterInfiniteCarouselSlot,
   remainingAdTimeLabel,
   sanitizeAdBanner,
   sanitizeAdMediaUri,
   sanitizeAdSubmission,
   sanitizeCustomShortcut,
   sanitizeHttpUrl,
+  stepCarouselLeftToRight,
+  stepCarouselRightToLeft,
 } from "../shared/app-control";
 
 describe("shared/app-control sanitizers", () => {
@@ -154,5 +159,20 @@ describe("shared/app-control sanitizers", () => {
     expect(waMsg).toContain("REQ-TEST-1");
     expect(waMsg).toContain("أسبوعان");
     expect(waMsg).toContain("بنر إعلاني");
+  });
+
+  it("calculates left-to-right infinite carousel slots and video media detection cleanly", () => {
+    expect(recenterInfiniteCarouselSlot(0, 3)).toBe(3);
+    expect(recenterInfiniteCarouselSlot(2, 3)).toBe(5);
+    expect(recenterInfiniteCarouselSlot(6, 3)).toBe(3);
+    expect(stepCarouselLeftToRight(3, 3)).toBe(2);
+    expect(stepCarouselLeftToRight(0, 3)).toBe(5);
+    expect(stepCarouselRightToLeft(5, 3)).toBe(6);
+    expect(carouselActiveAdIndex(2, 3)).toBe(2);
+    expect(carouselActiveAdIndex(5, 3)).toBe(2);
+    expect(recenterInfiniteCarouselSlot(0, 1)).toBe(0);
+
+    expect(isVideoMediaUrl("https://cdn.example.com/ad-media/banner-abc.mp4?v=1")).toBe(true);
+    expect(isVideoMediaUrl("https://cdn.example.com/ad-media/banner-abc.jpg")).toBe(false);
   });
 });

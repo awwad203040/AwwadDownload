@@ -451,3 +451,43 @@ export function normalizeAppControlConfig(raw: unknown): AppControlConfig {
     updatedAt: rawUpdatedAt || new Date().toISOString(),
   };
 }
+
+export function isVideoMediaUrl(uri: string): boolean {
+  const clean = uri.split("?")[0]?.split("#")[0]?.toLowerCase() || "";
+  return /\.(mp4|mov|m4v|webm|m3u8|3gp|mkv)$/i.test(clean);
+}
+
+/**
+ * Given a 3x-repeated carousel list of `count` unique ads (`[0 .. 3*count - 1]`),
+ * snaps any index outside the middle band `[count .. 2*count - 1]` back into it
+ * so continuous swiping or left-to-right gliding never hits a boundary.
+ */
+export function recenterInfiniteCarouselSlot(slot: number, count: number): number {
+  if (count <= 1) return 0;
+  const active = ((slot % count) + count) % count;
+  return count + active;
+}
+
+/**
+ * Steps one slot down in an LTR horizontal ScrollView, which physically glides
+ * ads from left to right across the viewport (`x` decreases -> cards enter from left).
+ */
+export function stepCarouselLeftToRight(slot: number, count: number): number {
+  if (count <= 1) return 0;
+  if (slot - 1 >= 0) return slot - 1;
+  return count * 2 - 1;
+}
+
+/**
+ * Steps one slot up in an LTR horizontal ScrollView (swipe right-to-left).
+ */
+export function stepCarouselRightToLeft(slot: number, count: number): number {
+  if (count <= 1) return 0;
+  if (slot + 1 < count * 3) return slot + 1;
+  return count;
+}
+
+export function carouselActiveAdIndex(slot: number, count: number): number {
+  if (count <= 1) return 0;
+  return ((slot % count) + count) % count;
+}
