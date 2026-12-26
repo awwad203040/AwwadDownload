@@ -8,9 +8,11 @@ import { redirectSystemPath } from "../app/+native-intent";
 import { classifyVideoUrl, extractUrlFromText } from "../lib/share-url";
 import {
   buildQualityOptions,
+  clearInspectCache,
   formatDuration,
   formatFileSize,
   getConnectedSocialPlatforms,
+  inspectSocialVideoFast,
   isAudioQuality,
   platformToAuthKey,
   qualityDisplayLabel,
@@ -68,6 +70,42 @@ describe("video-downloader helpers", () => {
     expect(platformToAuthKey("X")).toBe("x");
     expect(platformToAuthKey("منصة أخرى")).toBeNull();
     await expect(getConnectedSocialPlatforms()).resolves.toEqual({});
+  });
+
+  it("returns fast preview card immediately from cache and gracefully on network failure", async () => {
+    clearInspectCache();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          title: "فيديو تجريبي سريع",
+          duration: 50,
+          thumbnail: "https://example.com/thumb.jpg",
+          uploader: "Facebook",
+          resolvedUrl: "https://www.facebook.com/reel/123456/",
+          heights: [1080, 720],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const first = await inspectSocialVideoFast("https://www.facebook.com/share/r/19zDdRk2zU/");
+    expect(first.title).toBe("فيديو تجريبي سريع");
+    expect(first.fastPreview).toBe(true);
+    expect(first.resolvedUrl).toBe("https://www.facebook.com/reel/123456/");
+    expect(first.duration).toBe(50);
+
+    const callsAfterFirst = fetchSpy.mock.calls.length;
+    const second = await inspectSocialVideoFast("https://www.facebook.com/share/r/19zDdRk2zU/");
+    expect(second.title).toBe("فيديو تجريبي سريع");
+    expect(fetchSpy.mock.calls.length).toBe(callsAfterFirst);
+
+    fetchSpy.mockRejectedValue(new Error("offline"));
+    const fallback = await inspectSocialVideoFast("https://www.instagram.com/reel/offlineTest/");
+    expect(fallback.platform).toBe("Instagram");
+    expect(fallback.fastPreview).toBe(true);
+    expect(fallback.qualities.some((q) => q.id === "best")).toBe(true);
+    fetchSpy.mockRestore();
+    clearInspectCache();
   });
 });
 

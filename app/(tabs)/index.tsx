@@ -37,6 +37,7 @@ import {
   getConnectedSocialPlatforms,
   getDownloaderEngineVersion,
   inspectSocialVideo,
+  inspectSocialVideoFast,
   isAudioQuality,
   isOnDeviceDownloaderAvailable,
   platformToAuthKey,
@@ -319,19 +320,19 @@ export default function HomeScreen() {
     operationLock.current = true;
     setBusy(true);
     setInspecting(true);
-    setStatusText(`يجري فحص رابط ${platform} وجلب الجودات المتاحة…`);
+    setStatusText(`يجري تجهيز رابط ${platform} بسرعة…`);
 
     try {
-      const video = await inspectSocialVideo(extracted);
+      const video = await inspectSocialVideoFast(extracted);
       setInspected(video);
       setSelectedQuality("best");
-      setStatusText("تم تجهيز الفيديو! اختر الجودة ثم اضغط «تحميل».");
+      setStatusText("جاهز للتحميل فورًا! اختر الجودة ثم اضغط «تحميل».");
       operationLock.current = false;
       setBusy(false);
       setInspecting(false);
 
       if (autoStartIfEnabled && autoDownloadOnShare) {
-        void startSocialDownload(video, "best", extracted);
+        void startSocialDownload(video, "best", video.resolvedUrl || extracted);
       }
     } catch (error) {
       operationLock.current = false;
@@ -341,6 +342,28 @@ export default function HomeScreen() {
       setStatusText("");
     }
   }, [autoDownloadOnShare, controlConfig.enabledPlatforms, nativeAvailable, startSocialDownload]);
+
+  const handleDeepInspect = useCallback(async () => {
+    const targetUrl = inspected?.resolvedUrl || url.trim();
+    if (!targetUrl || operationLock.current || !nativeAvailable) return;
+    operationLock.current = true;
+    setBusy(true);
+    setInspecting(true);
+    setErrorText("");
+    setStatusText("يجري فحص جميع الجودات الدقيقة من المحرك المحلي…");
+    try {
+      const detailed = await inspectSocialVideo(targetUrl);
+      setInspected(detailed);
+      setStatusText("تم تحديث جميع الجودات المتاحة للفيديو!");
+    } catch (error) {
+      setErrorText(error instanceof Error ? error.message : "تعذّر فحص الجودات الدقيقة.");
+      setStatusText("");
+    } finally {
+      operationLock.current = false;
+      setBusy(false);
+      setInspecting(false);
+    }
+  }, [inspected?.resolvedUrl, nativeAvailable, url]);
 
   useEffect(() => {
     if (!hasShareIntent) return;
@@ -755,6 +778,16 @@ export default function HomeScreen() {
                       </Pressable>
                     );
                   })}
+                  {inspected.fastPreview && nativeAvailable && (
+                    <Pressable
+                      disabled={busy}
+                      onPress={() => void handleDeepInspect()}
+                      style={[s.qualityChip, { borderStyle: "dashed", backgroundColor: "#F2F7F4" }]}
+                    >
+                      <MaterialCommunityIcons name="tune-variant" size={12} color={C.greenDark} />
+                      <Text style={s.qualityChipText}>جودات دقيقة</Text>
+                    </Pressable>
+                  )}
                 </View>
               </View>
             )}
@@ -813,7 +846,7 @@ export default function HomeScreen() {
             {inspected ? (
               <Pressable
                 disabled={busy}
-                onPress={() => void startSocialDownload(inspected, selectedQuality, url.trim())}
+                onPress={() => void startSocialDownload(inspected, selectedQuality, inspected.resolvedUrl || url.trim())}
                 style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}
               >
                 <MaterialCommunityIcons name="download-circle-outline" size={21} color={C.white} />

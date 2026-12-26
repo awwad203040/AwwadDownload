@@ -281,6 +281,335 @@ async function readJsonBody(req: http.IncomingMessage, maxBytes = 15 * 1024 * 10
     : {};
 }
 
+type FastInspectResult = {
+  ok: boolean;
+  title?: string;
+  duration?: number | null;
+  thumbnail?: string;
+  uploader?: string;
+  platform?: string;
+  resolvedUrl: string;
+  heights?: number[];
+};
+
+const INSPECT_CACHE_MS = 10 * 60 * 1000;
+const inspectCache = new Map<string, { expiresAt: number; data: FastInspectResult }>();
+
+const ALLOWED_INSPECT_DOMAINS = [
+  "youtube.com",
+  "youtu.be",
+  "youtube-nocookie.com",
+  "tiktok.com",
+  "instagram.com",
+  "instagr.am",
+  "facebook.com",
+  "fb.watch",
+  "fb.com",
+  "x.com",
+  "twitter.com",
+  "t.co",
+  "vimeo.com",
+  "dailymotion.com",
+  "dai.ly",
+  "reddit.com",
+  "redd.it",
+  "twitch.tv",
+  "pinterest.com",
+  "pin.it",
+  "soundcloud.com",
+  "snapchat.com",
+  "threads.net",
+  "bilibili.com",
+];
+
+function isAllowedSocialHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^www\./, "");
+  return ALLOWED_INSPECT_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+}
+
+function classifyPlatformName(urlStr: string): string {
+  const lower = urlStr.toLowerCase();
+  if (lower.includes("youtube.com") || lower.includes("youtu.be") || lower.includes("youtube-nocookie.com")) return "YouTube";
+  if (lower.includes("tiktok.com")) return "TikTok";
+  if (lower.includes("instagram.com") || lower.includes("instagr.am")) return "Instagram";
+  if (lower.includes("facebook.com") || lower.includes("fb.watch") || lower.includes("fb.com")) return "Facebook";
+  if (lower.includes("x.com") || lower.includes("twitter.com") || lower.includes("t.co")) return "X";
+  return "منصة أخرى";
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;/g, "'")
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#([0-9]+);/g, (_, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractMetaContent(html: string, keys: string[]): string {
+  for (const key of keys) {
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const patterns = [
+      new RegExp(`<meta[^>]+(?:property|name)=["']${escaped}["'][^>]+content=["']([^"']+)["']`, "i"),
+      new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${escaped}["']`, "i"),
+    ];
+    for (const re of patterns) {
+      const m = html.match(re);
+      if (m?.[1]) {
+        const val = decodeHtmlEntities(m[1]);
+        if (val) return val;
+      }
+    }
+  }
+  return "";
+}
+
+async function readHeadText(res: Response, maxBytes = 180_000): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } catch {
+    // Use whatever bytes were already read
+  } finally {
+    void reader.cancel().catch(() => undefined);
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    combined.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(combined);
+}
+
+async function inspectViaYouTubeOembed(url: string): Promise<FastInspectResult | null> {
+  const res = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`, {
+    signal: AbortSignal.timeout(3500),
+    headers: { Accept: "application/json" },
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as { title?: string; author_name?: string; thumbnail_url?: string };
+  if (!data.title) return null;
+  return {
+    ok: true,
+    title: data.title,
+    uploader: data.author_name || "",
+    thumbnail: data.thumbnail_url || "",
+    duration: null,
+    platform: "YouTube",
+    resolvedUrl: url,
+    heights: [],
+  };
+}
+
+async function inspectViaTikWm(url: string): Promise<FastInspectResult | null> {
+  const res = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`, {
+    signal: AbortSignal.timeout(4000),
+    headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" },
+  });
+  if (!res.ok) return null;
+  const json = (await res.json()) as {
+    code?: number;
+    data?: {
+      title?: string;
+      duration?: number;
+      cover?: string;
+      origin_cover?: string;
+      hdplay?: string;
+      author?: { nickname?: string; unique_id?: string };
+    };
+  };
+  const d = json.data;
+  if (json.code !== 0 || !d) return null;
+  return {
+    ok: true,
+    title: d.title || "فيديو TikTok",
+    duration: typeof d.duration === "number" && d.duration > 0 ? d.duration : null,
+    thumbnail: d.cover || d.origin_cover || "",
+    uploader: d.author?.nickname || d.author?.unique_id || "",
+    platform: "TikTok",
+    resolvedUrl: url,
+    heights: d.hdplay ? [1080, 720, 480] : [720, 480, 360],
+  };
+}
+
+async function inspectViaFxTwitter(url: string): Promise<FastInspectResult | null> {
+  const parsed = new URL(url);
+  const match = parsed.pathname.match(/\/([^/]+)\/status\/(\d+)/i);
+  if (!match) return null;
+  const [, handle, id] = match;
+  const res = await fetch(`https://api.fxtwitter.com/${handle}/status/${id}`, {
+    signal: AbortSignal.timeout(3500),
+    headers: { Accept: "application/json" },
+  });
+  if (!res.ok) return null;
+  const json = (await res.json()) as {
+    tweet?: {
+      text?: string;
+      author?: { name?: string; screen_name?: string };
+      media?: {
+        videos?: Array<{ thumbnail_url?: string; duration?: number; height?: number }>;
+        all?: Array<{ thumbnail_url?: string; duration?: number; height?: number; url?: string }>;
+      };
+    };
+  };
+  const tweet = json.tweet;
+  if (!tweet) return null;
+  const video = tweet.media?.videos?.[0] ?? tweet.media?.all?.[0];
+  const height = typeof video?.height === "number" && video.height > 0 ? [video.height] : [];
+  return {
+    ok: true,
+    title: (tweet.text || "فيديو X").replace(/https?:\/\/t\.co\/\S+/g, "").trim() || "فيديو X",
+    duration: typeof video?.duration === "number" && video.duration > 0 ? video.duration : null,
+    thumbnail: video?.thumbnail_url || "",
+    uploader: tweet.author?.name || tweet.author?.screen_name || "",
+    platform: "X",
+    resolvedUrl: url,
+    heights: height,
+  };
+}
+
+async function inspectViaOpenGraph(url: string): Promise<FastInspectResult | null> {
+  let currentUrl = url;
+  let res: Response | null = null;
+  for (let hop = 0; hop < 4; hop++) {
+    let parsedCurrent: URL;
+    try {
+      parsedCurrent = new URL(currentUrl);
+    } catch {
+      return null;
+    }
+    if (parsedCurrent.protocol !== "https:" || !isAllowedSocialHost(parsedCurrent.hostname)) {
+      return null;
+    }
+    res = await fetch(currentUrl, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(4000),
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+        Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "ar,en-US;q=0.9,en;q=0.8",
+      },
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location");
+      void res.body?.cancel().catch(() => undefined);
+      if (!loc) break;
+      const nextUrl = new URL(loc, currentUrl);
+      if (nextUrl.protocol !== "https:" || !isAllowedSocialHost(nextUrl.hostname)) {
+        break;
+      }
+      currentUrl = nextUrl.toString();
+      continue;
+    }
+    break;
+  }
+  if (!res) return null;
+  const finalUrl = currentUrl;
+  if (!res.ok) {
+    void res.body?.cancel().catch(() => undefined);
+    return finalUrl !== url
+      ? { ok: true, platform: classifyPlatformName(finalUrl), resolvedUrl: finalUrl, heights: [] }
+      : null;
+  }
+  const html = await readHeadText(res, 180_000);
+  const ogTitle = extractMetaContent(html, ["og:title", "twitter:title"]);
+  const titleTagMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+  const title = ogTitle || (titleTagMatch?.[1] ? decodeHtmlEntities(titleTagMatch[1]) : "");
+  const thumbnail = extractMetaContent(html, ["og:image", "og:image:secure_url", "twitter:image"]);
+  const durationRaw = extractMetaContent(html, ["og:video:duration", "video:duration"]);
+  const durationNum = durationRaw ? Number.parseInt(durationRaw, 10) : NaN;
+  const uploader = extractMetaContent(html, ["og:site_name", "author"]);
+
+  const cleanTitle =
+    title && !/^(facebook|instagram|log in|login|sign in)$/i.test(title.trim()) ? title.trim() : "";
+
+  if (!cleanTitle && !thumbnail && finalUrl === url) return null;
+
+  return {
+    ok: true,
+    title: cleanTitle || undefined,
+    thumbnail: thumbnail || "",
+    duration: Number.isFinite(durationNum) && durationNum > 0 ? durationNum : null,
+    uploader: uploader || "",
+    platform: classifyPlatformName(finalUrl),
+    resolvedUrl: finalUrl,
+    heights: [],
+  };
+}
+
+async function fastInspectSocialUrl(rawUrl: string): Promise<FastInspectResult> {
+  if (!rawUrl) return { ok: false, resolvedUrl: "" };
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { ok: false, resolvedUrl: rawUrl };
+  }
+  if (parsed.protocol !== "https:" || !isAllowedSocialHost(parsed.hostname)) {
+    return { ok: false, resolvedUrl: rawUrl };
+  }
+
+  const cached = inspectCache.get(rawUrl);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const platform = classifyPlatformName(rawUrl);
+  let result: FastInspectResult | null = null;
+
+  try {
+    if (platform === "YouTube") {
+      result = await inspectViaYouTubeOembed(rawUrl);
+    } else if (platform === "TikTok") {
+      result = await inspectViaTikWm(rawUrl);
+    } else if (platform === "X") {
+      result = await inspectViaFxTwitter(rawUrl);
+    }
+    if (!result) {
+      result = await inspectViaOpenGraph(rawUrl);
+    }
+  } catch {
+    result = null;
+  }
+
+  const finalResult: FastInspectResult = result ?? {
+    ok: false,
+    platform,
+    resolvedUrl: rawUrl,
+    heights: [],
+  };
+
+  if (finalResult.ok) {
+    if (inspectCache.size > 200) {
+      const oldestKey = inspectCache.keys().next().value;
+      if (oldestKey) inspectCache.delete(oldestKey);
+    }
+    inspectCache.set(rawUrl, { expiresAt: Date.now() + INSPECT_CACHE_MS, data: finalResult });
+  }
+  return finalResult;
+}
+
 const server = http.createServer(async (req, res) => {
   const rawUrl = req.url || "/";
   const reqUrl = new URL(rawUrl, "http://localhost");
@@ -324,6 +653,13 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === "/api/health" && method === "GET") {
       sendJson(res, 200, { ok: true, backend: "gcp-cloud-run", database: DATABASE_ID, timestamp: Date.now() });
+      return;
+    }
+
+    if (pathname === "/api/inspect" && method === "GET") {
+      const targetUrl = (reqUrl.searchParams.get("url") || "").trim();
+      const result = await fastInspectSocialUrl(targetUrl);
+      sendJson(res, 200, result);
       return;
     }
 
