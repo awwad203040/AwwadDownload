@@ -249,7 +249,7 @@ export const SUBMIT_AD_WEB_HTML = `<!doctype html>
       <h2 style="margin:0;font-size:19px;">تم إرسال إعلانك بنجاح!</h2>
       <p id="successDetails" style="margin:0;color:var(--muted);font-size:13.5px;"></p>
       <a id="waLink" class="btn-wa" href="#" target="_blank" rel="noopener">إرسال الطلب على واتساب للموافقة</a>
-      <div class="hint">رقم واتساب المسؤول: 002-01005352684</div>
+      <div class="hint">رقم واتساب المسؤول: <span dir="ltr">00201005352684</span></div>
       <button type="button" class="chip" onclick="location.reload()">إرسال إعلان آخر</button>
     </div>
   </div>

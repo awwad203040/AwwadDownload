@@ -106,7 +106,7 @@ export const AD_DURATION_PRESETS: { label: string; days: number }[] = [
   { label: "شهر", days: 30 },
 ];
 
-export const DEFAULT_ADVERTISER_WHATSAPP = "002-01005352684";
+export const DEFAULT_ADVERTISER_WHATSAPP = "00201005352684";
 
 export const DEFAULT_APP_CONTROL_CONFIG: AppControlConfig = {
   brandName: "عواد تحميل",
@@ -131,7 +131,7 @@ export const DEFAULT_APP_CONTROL_CONFIG: AppControlConfig = {
     {
       id: "ad-default-promo",
       title: "أعلن هنا — متاجر ومؤسسات",
-      subtitle: "للدعاية والإعلان واتساب: 002-01005352684",
+      subtitle: "للدعاية والإعلان واتساب: 00201005352684",
       ctaText: "عرض الإعلان",
       targetUrl: "",
       imageUrl: "",
@@ -141,7 +141,7 @@ export const DEFAULT_APP_CONTROL_CONFIG: AppControlConfig = {
       isActive: true,
       clicks: 0,
       fullDescription:
-        "احجز مساحتك الإعلانية الآن للمتاجر والشركات والمؤسسات داخل تطبيق عواد تحميل.\n\n• ظهور مباشر في أعلى الواجهة الرئيسية أمام جميع المستخدمين يوميًا.\n• صفحة إعلانية خلفية متكاملة تدعم صور البنرات، الفلاش والفيديو الدعائي، وكوبونات الخصم.\n• للتواصل والحجز المباشر عبر واتساب: 002-01005352684",
+        "احجز مساحتك الإعلانية الآن للمتاجر والشركات والمؤسسات داخل تطبيق عواد تحميل.\n\n• ظهور مباشر في أعلى الواجهة الرئيسية أمام جميع المستخدمين يوميًا.\n• صفحة إعلانية خلفية متكاملة تدعم صور البنرات، الفلاش والفيديو الدعائي، وكوبونات الخصم.\n• للتواصل والحجز المباشر عبر واتساب: 00201005352684",
       banners: [],
       flashMediaUrl: "",
       flashStyle: "pulse",
@@ -399,6 +399,21 @@ export function normalizeWhatsAppDigits(phone: string): string {
   return digits;
 }
 
+export function cleanWhatsAppDisplayPhone(phone: string): string {
+  const trimmed = phone.trim();
+  if (!trimmed) return "";
+  if (trimmed === "002-01005352684") return DEFAULT_ADVERTISER_WHATSAPP;
+  if (/^[+\d][\d\s-]{5,}$/.test(trimmed)) {
+    return trimmed.replace(/[\s-]+/g, "");
+  }
+  return trimmed;
+}
+
+export function replaceLegacyWhatsAppText(text: string): string {
+  if (!text) return "";
+  return text.replace(/002-01005352684/g, DEFAULT_ADVERTISER_WHATSAPP);
+}
+
 export function normalizeAppControlConfig(raw: unknown): AppControlConfig {
   if (!isRecord(raw)) return { ...DEFAULT_APP_CONTROL_CONFIG };
   const rawPlatforms = isRecord(raw.enabledPlatforms) ? raw.enabledPlatforms : {};
@@ -420,6 +435,13 @@ export function normalizeAppControlConfig(raw: unknown): AppControlConfig {
       },
     ];
   }
+
+  ads = ads.map((ad) => ({
+    ...ad,
+    subtitle: replaceLegacyWhatsAppText(ad.subtitle),
+    fullDescription: replaceLegacyWhatsAppText(ad.fullDescription),
+    contactPhone: cleanWhatsAppDisplayPhone(ad.contactPhone),
+  }));
   const rawItems = Array.isArray(raw.customItems) ? raw.customItems : [];
   const customItems = rawItems
     .map((item, idx) => sanitizeCustomShortcut(item, idx))

@@ -2,7 +2,7 @@ import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from "r
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
-import { ScreenContainer } from "@/components/screen-container";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { getControlApiBaseUrl } from "@/lib/app-control";
 import {
   DEFAULT_ADVERTISER_WHATSAPP,
@@ -67,7 +67,7 @@ export default function SubmitAdScreen() {
   };
 
   return (
-    <ScreenContainer edges={["top", "left", "right", "bottom"]} style={{ flex: 1, backgroundColor: C.paper }}>
+    <SafeAreaView edges={["top", "left", "right", "bottom"]} style={{ flex: 1, backgroundColor: C.paper }}>
       <View style={s.topBar}>
         <Pressable onPress={goBackSafely} style={s.backBtn}>
           <MaterialCommunityIcons name="arrow-right" size={20} color={C.ink} />
@@ -105,14 +105,17 @@ export default function SubmitAdScreen() {
             <Text style={s.waBtnText}>تواصل مباشر مع المسؤول عبر واتساب</Text>
           </Pressable>
 
-          <Text style={s.phoneHint}>رقم واتساب المسؤول: {DEFAULT_ADVERTISER_WHATSAPP}</Text>
+          <Text style={s.phoneHint}>
+            رقم واتساب المسؤول:{" "}
+            <Text style={{ writingDirection: "ltr" }}>{DEFAULT_ADVERTISER_WHATSAPP}</Text>
+          </Text>
 
           <Pressable onPress={goBackSafely} style={s.secondaryBtn}>
             <Text style={s.secondaryBtnText}>العودة للرئيسية</Text>
           </Pressable>
         </View>
       </ScrollView>
-    </ScreenContainer>
+    </SafeAreaView>
   );
 }
 

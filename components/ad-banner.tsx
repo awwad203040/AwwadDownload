@@ -19,6 +19,7 @@ import { getControlApiBaseUrl } from "@/lib/app-control";
 import {
   adContentTypeLabel,
   carouselActiveAdIndex,
+  cleanWhatsAppDisplayPhone,
   DEFAULT_ADVERTISER_WHATSAPP,
   isAdCurrentlyVisible,
   isVideoMediaUrl,
@@ -299,7 +300,9 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
 
   const handlePressWhatsApp = (ad: AdBannerItem, e: { stopPropagation?: () => void }) => {
     e.stopPropagation?.();
-    const waPhone = ad.contactPhone || (ad.id === "ad-default-promo" ? DEFAULT_ADVERTISER_WHATSAPP : "");
+    const waPhone = cleanWhatsAppDisplayPhone(
+      ad.contactPhone || (ad.id === "ad-default-promo" ? DEFAULT_ADVERTISER_WHATSAPP : ""),
+    );
     const waDigits = waPhone ? normalizeWhatsAppDigits(waPhone) : "";
     if (!waDigits) return;
     onPressAd?.(ad);
@@ -323,7 +326,9 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
     const displayThumb = thumbUri || (!flashIsVideo && hasFlashMedia ? ad.flashMediaUrl : "");
     const bannerCount = ad.banners?.length || (ad.imageUrl ? 1 : 0);
     const typeText = ad.badgeText || (ad.adType ? adContentTypeLabel(ad.adType) : "إعلان");
-    const waPhone = ad.contactPhone || (ad.id === "ad-default-promo" ? DEFAULT_ADVERTISER_WHATSAPP : "");
+    const waPhone = cleanWhatsAppDisplayPhone(
+      ad.contactPhone || (ad.id === "ad-default-promo" ? DEFAULT_ADVERTISER_WHATSAPP : ""),
+    );
     const waDigits = waPhone ? normalizeWhatsAppDigits(waPhone) : "";
     const hasBackPageContent =
       ad.openMode !== "direct" || !!ad.fullDescription || bannerCount > 0 || hasFlashMedia;
@@ -421,7 +426,8 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
             >
               <MaterialCommunityIcons name="whatsapp" size={16} color="#86EFAC" />
               <Text style={s.waBarText} numberOfLines={1}>
-                واتساب للتواصل والإعلان: {waPhone}
+                واتساب للتواصل والإعلان:{" "}
+                <Text style={{ writingDirection: "ltr" }}>{waPhone}</Text>
               </Text>
               <View style={s.waChip}>
                 <Text style={s.waChipText}>مراسلة</Text>

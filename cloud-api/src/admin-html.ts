@@ -73,12 +73,12 @@ export const ADMIN_WEB_HTML = `<!doctype html>
           <button type="button" class="secondary" onclick="resetAdForm()" id="cancelEditBtn" style="display:none">إلغاء التعديل</button>
         </div>
         <label>عنوان الإعلان *</label><input id="adTitle" placeholder="مثال: خصم 50% على متجر..." />
-        <label>الوصف القصير (يظهر بالواجهة الرئيسية)</label><input id="adSub" placeholder="للدعاية والإعلان واتساب: 002-01005352684" />
+        <label>الوصف القصير (يظهر بالواجهة الرئيسية)</label><input id="adSub" placeholder="للدعاية والإعلان واتساب: 00201005352684" />
         <label>النص الكامل (يظهر بالصفحة الخلفية للإعلان)</label><textarea id="adFullDesc" rows="3" placeholder="تفاصيل العرض والمميزات..."></textarea>
         <div class="row">
           <div style="flex:1;min-width:160px"><label>اسم المعلن / المتجر</label><input id="adAdv" placeholder="اسم الشركة أو المتجر" /></div>
           <div style="flex:1;min-width:140px"><label>كود الخصم</label><input id="adCode" placeholder="AWWAD20" /></div>
-          <div style="flex:1;min-width:160px"><label>واتساب / اتصال</label><input id="adPhone" placeholder="002-01005352684" value="002-01005352684" /></div>
+          <div style="flex:1;min-width:160px"><label>واتساب / اتصال</label><input id="adPhone" dir="ltr" placeholder="00201005352684" value="00201005352684" /></div>
         </div>
         <div class="row">
           <div style="flex:1;min-width:140px"><label>الشارة</label><input id="adBadge" value="إعلان" /></div>
@@ -245,7 +245,7 @@ function fillStorePreset() {
   if (!document.getElementById("adTitle").value.trim()) document.getElementById("adTitle").value = "عرض مميز للمتاجر والمؤسسات";
   if (!document.getElementById("adSub").value.trim()) document.getElementById("adSub").value = "اضغط لمشاهدة البانر والخصومات كاملة";
   if (!document.getElementById("adFullDesc").value.trim()) document.getElementById("adFullDesc").value = "عرض خاص عبر تطبيق عواد تحميل.\\n\\n• جودة عالية وخدمة عملاء متواصلة.\\n• تواصل معنا مباشرة عبر واتساب.";
-  if (!document.getElementById("adPhone").value.trim()) document.getElementById("adPhone").value = "002-01005352684";
+  if (!document.getElementById("adPhone").value.trim()) document.getElementById("adPhone").value = "00201005352684";
   document.getElementById("adBadge").value = "متجر / مؤسسة";
 }
 function resetAdForm() {
@@ -254,7 +254,7 @@ function resetAdForm() {
   document.getElementById("saveAdBtn").textContent = "نشر الإعلان فورًا لجميع المستخدمين";
   document.getElementById("cancelEditBtn").style.display = "none";
   ["adTitle","adSub","adFullDesc","adAdv","adCode","adUrl","adBanners","adFlash"].forEach(id => document.getElementById(id).value = "");
-  document.getElementById("adPhone").value = "002-01005352684";
+  document.getElementById("adPhone").value = "00201005352684";
   document.getElementById("adBadge").value = "إعلان";
   document.getElementById("adCta").value = "عرض الإعلان";
   renderDraftThumbs();

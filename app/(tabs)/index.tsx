@@ -675,7 +675,9 @@ export default function HomeScreen() {
       }
       setAdminModalOpen(false);
       setPinInput("");
-      router.push("/admin" as never);
+      setTimeout(() => {
+        router.push("/admin" as never);
+      }, 80);
     } finally {
       setVerifyingPin(false);
     }

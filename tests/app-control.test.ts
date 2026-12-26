@@ -121,8 +121,23 @@ describe("shared/app-control sanitizers", () => {
       updatedAt: "2026-12-25T00:00:00.000Z",
       ads: [{ id: "ad-default-promo", title: "أعلن هنا", clicks: 3 }],
     });
-    expect(migrated.ads[0]?.contactPhone).toBe("002-01005352684");
+    expect(migrated.ads[0]?.contactPhone).toBe("00201005352684");
     expect(migrated.ads[0]?.clicks).toBe(3);
+
+    const legacyCleaned = normalizeAppControlConfig({
+      ads: [
+        {
+          id: "ad-default-promo",
+          title: "أعلن هنا",
+          subtitle: "واتساب: 002-01005352684",
+          fullDescription: "تواصل على 002-01005352684",
+          contactPhone: "002-01005352684",
+        },
+      ],
+    });
+    expect(legacyCleaned.ads[0]?.contactPhone).toBe("00201005352684");
+    expect(legacyCleaned.ads[0]?.subtitle).toBe("واتساب: 00201005352684");
+    expect(legacyCleaned.ads[0]?.fullDescription).toBe("تواصل على 00201005352684");
   });
 
   it("handles user ad submissions, duration expiry, and WhatsApp message formatting", () => {

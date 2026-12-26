@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { Component, useCallback, useEffect, useMemo, useState, type ErrorInfo, type ReactNode } from "react";
 import {
   Animated,
+  BackHandler,
   Dimensions,
   Easing,
   Linking,
@@ -16,7 +17,7 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { VideoView, useVideoPlayer } from "expo-video";
-import { ScreenContainer } from "@/components/screen-container";
+import { SafeAreaView } from "react-native-safe-area-context";
 import {
   fetchRemoteAppControlConfig,
   getCachedAppControlConfig,
@@ -25,6 +26,7 @@ import {
 } from "@/lib/app-control";
 import {
   adContentTypeLabel,
+  cleanWhatsAppDisplayPhone,
   DEFAULT_ADVERTISER_WHATSAPP,
   isVideoMediaUrl,
   normalizeWhatsAppDigits,
@@ -45,6 +47,46 @@ const C = {
 
 const SCREEN_WIDTH = Dimensions.get("window").width;
 const BANNER_WIDTH = Math.max(260, SCREEN_WIDTH - 32);
+
+class VideoPlayerBoundary extends Component<
+  { uri: string; children: ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidCatch(_error: Error, _info: ErrorInfo) {
+    // Fallback UI handles playback safely without crashing AdLandingScreen
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <View style={[s.videoWrap, { padding: 18, alignItems: "center", justifyContent: "center", gap: 10 }]}>
+          <MaterialCommunityIcons name="play-circle-outline" size={38} color={C.white} />
+          <Text style={{ color: C.white, fontSize: 13, fontWeight: "700", textAlign: "center" }}>
+            تعذّر تشغيل الفيديو داخل الصفحة
+          </Text>
+          <Pressable
+            onPress={() => void Linking.openURL(this.props.uri).catch(() => undefined)}
+            style={{
+              backgroundColor: C.green,
+              paddingHorizontal: 14,
+              paddingVertical: 8,
+              borderRadius: 10,
+            }}
+          >
+            <Text style={{ color: C.white, fontSize: 12.5, fontWeight: "800" }}>تشغيل الفيديو مباشرة</Text>
+          </Pressable>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function FlashVideoPlayer({ uri }: { uri: string }) {
   const player = useVideoPlayer(uri, (instance) => {
@@ -76,6 +118,27 @@ export default function AdLandingScreen() {
 
   const [flashAnim] = useState(() => new Animated.Value(0));
   const [tickerAnim] = useState(() => new Animated.Value(0));
+
+  const goBackSafely = useCallback(() => {
+    try {
+      if (router.canGoBack()) router.back();
+      else router.replace("/" as never);
+    } catch {
+      router.replace("/" as never);
+    }
+  }, [router]);
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (zoomUri) {
+        setZoomUri(null);
+        return true;
+      }
+      goBackSafely();
+      return true;
+    });
+    return () => sub.remove();
+  }, [goBackSafely, zoomUri]);
 
   useEffect(() => {
     const unsub = subscribeAppControlConfig((cfg) => setConfig(cfg));
@@ -137,9 +200,9 @@ export default function AdLandingScreen() {
 
   if (!ad) {
     return (
-      <ScreenContainer edges={["top", "left", "right"]} style={{ backgroundColor: C.paper }}>
+      <SafeAreaView edges={["top", "left", "right", "bottom"]} style={{ flex: 1, backgroundColor: C.paper }}>
         <View style={s.topBar}>
-          <Pressable onPress={() => router.back()} style={s.backBtn}>
+          <Pressable onPress={goBackSafely} style={s.backBtn}>
             <MaterialCommunityIcons name="arrow-right" size={19} color={C.ink} />
             <Text style={s.backText}>رجوع</Text>
           </Pressable>
@@ -149,14 +212,16 @@ export default function AdLandingScreen() {
           <MaterialCommunityIcons name="bullhorn-outline" size={44} color={C.muted} />
           <Text style={s.emptyText}>لم يتم العثور على هذا الإعلان أو تم إيقافه.</Text>
         </View>
-      </ScreenContainer>
+      </SafeAreaView>
     );
   }
 
   const accent = ad.accentColor || "#0F5C4E";
   const hasFlashMedia = !!ad.flashMediaUrl;
   const flashIsVideo = hasFlashMedia && (ad.adType === "video" || isVideoMediaUrl(ad.flashMediaUrl));
-  const waPhone = ad.contactPhone || (ad.id === "ad-default-promo" ? DEFAULT_ADVERTISER_WHATSAPP : "");
+  const waPhone = cleanWhatsAppDisplayPhone(
+    ad.contactPhone || (ad.id === "ad-default-promo" ? DEFAULT_ADVERTISER_WHATSAPP : ""),
+  );
   const waDigits = waPhone ? normalizeWhatsAppDigits(waPhone) : "";
 
   const flashGlowOpacity = flashAnim.interpolate({
@@ -193,10 +258,10 @@ export default function AdLandingScreen() {
   };
 
   return (
-    <ScreenContainer edges={["top", "left", "right"]} style={{ backgroundColor: C.paper }}>
+    <SafeAreaView edges={["top", "left", "right", "bottom"]} style={{ flex: 1, backgroundColor: C.paper }}>
       {/* Top Bar */}
       <View style={s.topBar}>
-        <Pressable onPress={() => router.back()} style={s.backBtn}>
+        <Pressable onPress={goBackSafely} style={s.backBtn}>
           <MaterialCommunityIcons name="arrow-right" size={19} color={C.ink} />
           <Text style={s.backText}>رجوع للتطبيق</Text>
         </Pressable>
@@ -252,7 +317,9 @@ export default function AdLandingScreen() {
               {!flashIsVideo && <Text style={s.zoomHint}>اضغط للتكبير</Text>}
             </View>
             {flashIsVideo ? (
-              <FlashVideoPlayer uri={ad.flashMediaUrl} />
+              <VideoPlayerBoundary uri={ad.flashMediaUrl}>
+                <FlashVideoPlayer uri={ad.flashMediaUrl} />
+              </VideoPlayerBoundary>
             ) : (
               <Pressable onPress={() => setZoomUri(ad.flashMediaUrl)} style={s.flashImageWrap}>
                 <Image
@@ -363,7 +430,9 @@ export default function AdLandingScreen() {
               {!!waDigits && (
                 <Pressable onPress={handleOpenWhatsApp} style={({ pressed }) => [s.waBtn, pressed && s.pressed]}>
                   <MaterialCommunityIcons name="whatsapp" size={18} color={C.white} />
-                  <Text style={s.contactBtnText}>واتساب: {waPhone}</Text>
+                  <Text style={s.contactBtnText}>
+                    واتساب: <Text style={{ writingDirection: "ltr" }}>{waPhone}</Text>
+                  </Text>
                 </Pressable>
               )}
               {!!ad.contactPhone && (
@@ -384,7 +453,9 @@ export default function AdLandingScreen() {
               style={({ pressed }) => [s.waBtn, pressed && s.pressed]}
             >
               <MaterialCommunityIcons name="whatsapp" size={18} color={C.white} />
-              <Text style={s.contactBtnText}>للدعاية والإعلان واتساب: 002-01005352684</Text>
+              <Text style={s.contactBtnText}>
+                للدعاية والإعلان واتساب: <Text style={{ writingDirection: "ltr" }}>00201005352684</Text>
+              </Text>
             </Pressable>
           )}
         </View>
@@ -401,7 +472,7 @@ export default function AdLandingScreen() {
           )}
         </View>
       </Modal>
-    </ScreenContainer>
+    </SafeAreaView>
   );
 }
 

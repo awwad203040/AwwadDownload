@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
-import { Alert, Linking, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { Alert, BackHandler, Linking, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import * as DocumentPicker from "expo-document-picker";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
+import * as Updates from "expo-updates";
 import * as WebBrowser from "expo-web-browser";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { AdBanner } from "@/components/ad-banner";
-import { ScreenContainer } from "@/components/screen-container";
 import {
   approveAdSubmission,
   changeAdminPin,
@@ -25,6 +26,7 @@ import {
   type RemoteSyncStatus,
 } from "@/lib/app-control";
 import { isAdminEdition } from "@/lib/app-edition";
+import { applyAvailableUpdate } from "@/lib/app-update";
 import {
   AD_ACCENT_COLORS,
   AD_CONTENT_TYPES,
@@ -84,6 +86,7 @@ export default function AdminPanelScreen() {
   const [statusMsg, setStatusMsg] = useState("");
   const [statusIsWarning, setStatusIsWarning] = useState(false);
   const [syncStatus, setSyncStatus] = useState<RemoteSyncStatus>(getRemoteSyncStatus);
+  const [checkingOta, setCheckingOta] = useState(false);
 
   // Ad Editor Modal State
   const [adModalOpen, setAdModalOpen] = useState(false);
@@ -149,6 +152,54 @@ export default function AdminPanelScreen() {
       unsubSync();
     };
   }, [adminEdition, router]);
+
+  const goBackSafely = useCallback(() => {
+    try {
+      if (router.canGoBack()) router.back();
+      else router.replace("/" as never);
+    } catch {
+      router.replace("/" as never);
+    }
+  }, [router]);
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (adModalOpen) {
+        setAdModalOpen(false);
+        return true;
+      }
+      if (itemModalOpen) {
+        setItemModalOpen(false);
+        return true;
+      }
+      goBackSafely();
+      return true;
+    });
+    return () => sub.remove();
+  }, [adModalOpen, goBackSafely, itemModalOpen]);
+
+  const handleManualOtaCheck = async () => {
+    if (checkingOta) return;
+    setCheckingOta(true);
+    setStatusIsWarning(false);
+    setStatusMsg("جارٍ فحص تحديثات تطبيق الإدارة...");
+    try {
+      const outcome = await applyAvailableUpdate(Updates, () => {
+        setStatusMsg("تم تنزيل التحديث الجديد، جارٍ إعادة التشغيل الآن...");
+      });
+      if (outcome === "up-to-date") {
+        setStatusMsg("تطبيق الإدارة يعمل بالفعل على أحدث نسخة ✓");
+      } else if (outcome === "disabled") {
+        setStatusIsWarning(true);
+        setStatusMsg("التحديث التلقائي متاح في نسخة APK المثبتة فقط.");
+      } else if (outcome === "failed") {
+        setStatusIsWarning(true);
+        setStatusMsg("تعذّر جلب التحديث الآن — تأكد من الإنترنت وحاول بعد لحظات.");
+      }
+    } finally {
+      setCheckingOta(false);
+    }
+  };
 
   if (!adminEdition) return null;
 
@@ -610,10 +661,10 @@ export default function AdminPanelScreen() {
   };
 
   return (
-    <ScreenContainer edges={["top", "left", "right"]} style={{ backgroundColor: C.paper }}>
+    <SafeAreaView edges={["top", "left", "right", "bottom"]} style={{ flex: 1, backgroundColor: C.paper }}>
       {/* Top Bar */}
       <View style={s.topBar}>
-        <Pressable onPress={() => router.back()} style={s.backBtn}>
+        <Pressable onPress={goBackSafely} style={s.backBtn}>
           <MaterialCommunityIcons name="arrow-right" size={20} color={C.ink} />
           <Text style={s.backText}>رجوع للتطبيق</Text>
         </Pressable>
@@ -621,6 +672,14 @@ export default function AdminPanelScreen() {
           <Text style={s.topTitle}>لوحة تحكم المسؤول</Text>
           <Text style={s.topSub}>إدارة كاملة للإعلانات والواجهة والمنصات</Text>
         </View>
+        <Pressable
+          onPress={() => void handleManualOtaCheck()}
+          disabled={checkingOta}
+          style={[s.otaTopBtn, checkingOta && { opacity: 0.65 }]}
+        >
+          <MaterialCommunityIcons name="cloud-sync-outline" size={16} color={C.white} />
+          <Text style={s.otaTopBtnText}>{checkingOta ? "تحديث..." : "تحديث"}</Text>
+        </Pressable>
       </View>
 
       {/* Admin Navigation Tabs */}
@@ -1291,7 +1350,7 @@ export default function AdminPanelScreen() {
           </View>
         </View>
       </Modal>
-    </ScreenContainer>
+    </SafeAreaView>
   );
 }
 
@@ -1299,6 +1358,8 @@ const s = StyleSheet.create({
   topBar: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 14, paddingTop: 8, paddingBottom: 10, backgroundColor: C.white, borderBottomWidth: 1, borderBottomColor: C.line },
   backBtn: { flexDirection: "row-reverse", alignItems: "center", gap: 4, backgroundColor: C.mint, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 6 },
   backText: { color: C.greenDark, fontSize: 11, fontWeight: "800" },
+  otaTopBtn: { flexDirection: "row-reverse", alignItems: "center", gap: 4, backgroundColor: C.greenDark, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 6 },
+  otaTopBtnText: { color: C.white, fontSize: 11, fontWeight: "800" },
   topTitleBox: { flex: 1, paddingHorizontal: 8 },
   topTitle: { color: C.ink, fontSize: 16, fontWeight: "800", textAlign: "right" },
   topSub: { color: C.muted, fontSize: 10, textAlign: "right" },
