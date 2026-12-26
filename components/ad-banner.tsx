@@ -3,12 +3,27 @@ import { Animated, Easing, Linking, Pressable, StyleSheet, Text, View } from "re
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
+import * as WebBrowser from "expo-web-browser";
+import { getControlApiBaseUrl } from "@/lib/app-control";
 import {
   DEFAULT_ADVERTISER_WHATSAPP,
   isAdCurrentlyVisible,
   normalizeWhatsAppDigits,
   type AdBannerItem,
 } from "@/shared/app-control";
+
+async function openSubmitAdPage() {
+  const url = `${getControlApiBaseUrl()}/submit-ad`;
+  try {
+    await WebBrowser.openBrowserAsync(url, {
+      toolbarColor: "#0F5C4E",
+      controlsColor: "#FFFFFF",
+      showTitle: true,
+    });
+  } catch {
+    await Linking.openURL(url).catch(() => undefined);
+  }
+}
 
 type Props = {
   ads: AdBannerItem[];
@@ -66,7 +81,7 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
     return (
       <View style={s.wrap}>
         <Pressable
-          onPress={() => router.push("/submit-ad" as never)}
+          onPress={() => void openSubmitAdPage()}
           style={({ pressed }) => [s.submitAdBtn, pressed && s.pressed]}
         >
           <MaterialCommunityIcons name="bullhorn-outline" size={16} color="#0F6656" />
@@ -210,7 +225,7 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
 
       {showSubmitButton && (
         <Pressable
-          onPress={() => router.push("/submit-ad" as never)}
+          onPress={() => void openSubmitAdPage()}
           style={({ pressed }) => [s.submitAdBtn, pressed && s.pressed]}
         >
           <MaterialCommunityIcons name="plus-circle-outline" size={16} color="#0F6656" />

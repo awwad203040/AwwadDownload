@@ -4,6 +4,7 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import * as DocumentPicker from "expo-document-picker";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
+import * as WebBrowser from "expo-web-browser";
 import { AdBanner } from "@/components/ad-banner";
 import { ScreenContainer } from "@/components/screen-container";
 import {
@@ -13,6 +14,7 @@ import {
   fetchPendingAdSubmissions,
   fetchRemoteAppControlConfig,
   getCachedAppControlConfig,
+  getControlApiBaseUrl,
   getRemoteSyncStatus,
   loadAppControlConfig,
   resetAdminControlConfig,
@@ -1160,6 +1162,22 @@ export default function AdminPanelScreen() {
                 <MaterialCommunityIcons name="image-multiple-outline" size={16} color={C.greenDark} />
                 <Text style={s.pickMediaBtnText}>
                   {uploadingMedia ? "جارٍ رفع البانر…" : "رفع صورة / بنر من الجهاز"}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  const url = `${getControlApiBaseUrl()}/admin`;
+                  void WebBrowser.openBrowserAsync(url, {
+                    toolbarColor: "#0F5C4E",
+                    controlsColor: "#FFFFFF",
+                    showTitle: true,
+                  }).catch(() => void Linking.openURL(url).catch(() => undefined));
+                }}
+                style={[s.pickMediaBtn, { backgroundColor: "#E0F2FE", borderColor: "#7DD3FC" }]}
+              >
+                <MaterialCommunityIcons name="open-in-new" size={16} color="#0369A1" />
+                <Text style={[s.pickMediaBtnText, { color: "#0369A1" }]}>
+                  رفع البنر / الفيديو عبر المتصفح (مضمون بدون إغلاق)
                 </Text>
               </Pressable>
               {!!mediaUploadNote && <Text style={s.urlPreview}>{mediaUploadNote}</Text>}

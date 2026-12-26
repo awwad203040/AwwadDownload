@@ -28,6 +28,15 @@ export const unstable_settings = {
 };
 
 export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
+  useEffect(() => {
+    const msg = String(error?.message || "Unknown error").slice(0, 300);
+    void fetch("https://awwad-download-api-546679920648.europe-west2.run.app/api/client-log", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tag: "error-boundary", step: "render", msg }),
+    }).catch(() => undefined);
+  }, [error]);
+
   return (
     <View style={{ flex: 1, backgroundColor: "#0f172a", justifyContent: "center", padding: 24 }}>
       <Text style={{ color: "#f8fafc", fontSize: 20, fontWeight: "700", textAlign: "right", marginBottom: 12 }}>

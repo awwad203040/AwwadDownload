@@ -19,6 +19,7 @@ import {
   INAPPROPRIATE_CONTENT_MESSAGE,
 } from "../../shared/content-safety";
 import { ADMIN_WEB_HTML } from "./admin-html";
+import { SUBMIT_AD_WEB_HTML } from "./submit-ad-html";
 
 const PROJECT_ID = process.env.GOOGLE_CLOUD_PROJECT || process.env.GCP_PROJECT || "bamboo-bonito-d6t0w";
 const DATABASE_ID = process.env.FIRESTORE_DATABASE_ID || "awwad-download-db";
@@ -817,6 +818,26 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === "/submit-ad" && method === "GET") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(SUBMIT_AD_WEB_HTML);
+      return;
+    }
+
+    if (pathname === "/api/client-log" && method === "POST") {
+      if (isRateLimited(req, "client-log", 30, 60 * 1000)) {
+        sendJson(res, 429, { ok: false });
+        return;
+      }
+      const body = await readJsonBody(req, 8 * 1024).catch(() => ({} as Record<string, unknown>));
+      const tag = String(body.tag || "app").replace(/[\r\n\t]/g, " ").slice(0, 40);
+      const step = String(body.step || "").replace(/[\r\n\t]/g, " ").slice(0, 60);
+      const msg = String(body.msg || "").replace(/[\r\n\t]/g, " ").slice(0, 300);
+      console.log(`[client-log] tag=${tag} step=${step} msg=${msg}`);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
     if (pathname === "/download/latest.apk" && method === "GET") {
       res.writeHead(302, { Location: `${GITHUB_RELEASE_LATEST}/Awwad.Download.apk` });
       res.end();
@@ -878,9 +899,11 @@ const server = http.createServer(async (req, res) => {
       const buf = await readRawBody(req, MAX_UPLOAD_BYTES);
       const stored = await storeMediaBuffer(req, rawName, buf);
       if (!stored.ok) {
+        console.log(`[ads-upload] fail size=${buf.length} name=${rawName.slice(0, 40)}`);
         sendJson(res, 400, { error: stored.error });
         return;
       }
+      console.log(`[ads-upload] ok size=${buf.length} file=${stored.filename}`);
       sendJson(res, 200, stored);
       return;
     }
@@ -934,6 +957,7 @@ const server = http.createServer(async (req, res) => {
         status: { stringValue: "pending" },
         createdAt: { stringValue: submission.createdAt },
       });
+      console.log(`[ads-submit] ok id=${submission.id} type=${submission.adType} days=${submission.requestedDays} banners=${submission.banners.length} hasVideo=${Boolean(submission.flashMediaUrl)}`);
       sendJson(res, 200, { ok: true, submission });
       return;
     }
@@ -1243,11 +1267,13 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (!matched || matched.manifest.id.toLowerCase() === currentId) {
+        console.log(`[updates] 204 rv=${runtimeVersion.slice(0, 8)} cur=${currentId.slice(0, 8) || "none"}`);
         res.writeHead(204);
         res.end();
         return;
       }
 
+      console.log(`[updates] 200 rv=${runtimeVersion.slice(0, 8)} cur=${currentId.slice(0, 8) || "none"} next=${matched.manifest.id.slice(0, 8)}`);
       const body = Buffer.from(matched.body, "utf8");
       res.writeHead(200, {
         "Content-Type": "application/expo+json; charset=utf-8",
