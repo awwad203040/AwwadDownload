@@ -296,7 +296,7 @@ export async function resetAdminControlConfig(adminPin?: string): Promise<{ conf
   );
 }
 
-const MAX_AD_MEDIA_BYTES = 8 * 1024 * 1024;
+const MAX_AD_MEDIA_BYTES = 20 * 1024 * 1024;
 
 function formatMb(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1);
@@ -342,7 +342,7 @@ async function prepareTempUploadFile(
   if (typeof knownSize === "number" && knownSize > MAX_AD_MEDIA_BYTES) {
     return {
       ok: false,
-      error: `حجم الملف (${formatMb(knownSize)} ميجابايت) أكبر من الحد المسموح (8 ميجابايت). اختر ملفًا أصغر أو الصق رابطًا مباشرًا.`,
+      error: `حجم الملف (${formatMb(knownSize)} ميجابايت) أكبر من الحد المسموح (20 ميجابايت). اختر ملفًا أصغر أو الصق رابطًا مباشرًا.`,
     };
   }
   if (typeof knownSize === "number" && knownSize <= 0) {
@@ -373,14 +373,14 @@ async function prepareTempUploadFile(
       if (cleanup) await FileSystem.deleteAsync(uploadUri, { idempotent: true }).catch(() => undefined);
       return {
         ok: false,
-        error: `حجم الملف (${formatMb(info.size)} ميجابايت) أكبر من الحد المسموح (8 ميجابايت). اختر ملفًا أصغر أو الصق رابطًا مباشرًا.`,
+        error: `حجم الملف (${formatMb(info.size)} ميجابايت) أكبر من الحد المسموح (20 ميجابايت). اختر ملفًا أصغر أو الصق رابطًا مباشرًا.`,
       };
     }
   } catch {
     // Proceed only if size was already confirmed safe
     if (typeof knownSize !== "number" || knownSize > MAX_AD_MEDIA_BYTES) {
       if (cleanup) await FileSystem.deleteAsync(uploadUri, { idempotent: true }).catch(() => undefined);
-      return { ok: false, error: "تعذّر التحقق من حجم الملف. اختر ملفًا أصغر من 8 ميجابايت." };
+      return { ok: false, error: "تعذّر التحقق من حجم الملف. اختر ملفًا أصغر من 20 ميجابايت." };
     }
   }
 
@@ -473,7 +473,7 @@ export async function uploadPublicAdMedia(
     if (result.status >= 200 && result.status < 300 && data?.url) {
       return { url: data.url };
     }
-    return { url: "", error: data?.error || "تعذّر رفع الملف إلى السيرفر. تأكد أن حجمه أقل من 8 ميجابايت." };
+    return { url: "", error: data?.error || "تعذّر رفع الملف إلى السيرفر. تأكد أن حجمه 20 ميجابايت أو أقل." };
   } catch {
     return { url: "", error: "تعذّر الاتصال بالسيرفر لرفع الملف. تأكد من الإنترنت وحاول مجددًا." };
   } finally {

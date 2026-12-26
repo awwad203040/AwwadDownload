@@ -94,7 +94,7 @@ export const ADMIN_WEB_HTML = `<!doctype html>
         <textarea id="adBanners" rows="2" placeholder="https://..." dir="ltr" oninput="renderDraftThumbs()"></textarea>
         <div id="draftThumbs" class="thumbs"></div>
 
-        <label>رفع فلاش / GIF أو فيديو دعائي قصير (حتى 8 ميجا)</label>
+        <label>رفع فلاش / GIF أو فيديو دعائي قصير (حتى 20 ميجا)</label>
         <div class="row">
           <input type="file" id="adFlashFile" accept="image/gif,image/webp,video/mp4,video/webm,image/*" style="max-width:300px" />
           <button type="button" class="secondary" id="uploadFlashBtn" onclick="uploadMedia('adFlashFile','flash')">رفع ملف الفلاش</button>
@@ -326,24 +326,32 @@ async function uploadMedia(inputId, kind) {
   const input = document.getElementById(inputId);
   const file = input.files && input.files[0];
   if (!file) return toast("اختر ملفًا أولًا", true);
-  if (file.size > 8 * 1024 * 1024) return toast("حجم الملف أكبر من 8 ميجابايت", true);
+  if (file.size > 20 * 1024 * 1024) return toast("حجم الملف أكبر من 20 ميجابايت", true);
   const btn = document.getElementById(kind === "banner" ? "uploadBannerBtn" : "uploadFlashBtn");
   btn.disabled = true; btn.textContent = "جارٍ الرفع…";
   try {
-    const dataUrl = await new Promise((resolve, reject) => {
-      const fr = new FileReader();
-      fr.onload = () => resolve(String(fr.result || ""));
-      fr.onerror = reject;
-      fr.readAsDataURL(file);
+    const data = await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.timeout = 180000;
+      xhr.open("POST", "/api/admin/upload-binary?filename=" + encodeURIComponent(file.name || "banner.jpg"));
+      xhr.setRequestHeader("Authorization", "Bearer " + token);
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) {
+          btn.textContent = "جارٍ الرفع " + Math.min(95, Math.round((ev.loaded / ev.total) * 95)) + "%…";
+        }
+      };
+      xhr.onload = () => {
+        try {
+          const parsed = JSON.parse(xhr.responseText || "{}");
+          if (xhr.status >= 200 && xhr.status < 300 && parsed.url) resolve(parsed);
+          else reject(new Error(parsed.error || "تعذر رفع الملف"));
+        } catch { reject(new Error("تعذر قراءة استجابة السيرفر")); }
+      };
+      xhr.onerror = () => reject(new Error("تعذر الاتصال بالسيرفر"));
+      xhr.ontimeout = () => reject(new Error("انتهت مهلة الرفع"));
+      xhr.send(file);
     });
-    const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
-    const r = await fetch("/api/admin/upload-media", {
-      method: "POST",
-      headers: {"Content-Type":"application/json", "Authorization": "Bearer " + token},
-      body: JSON.stringify({ filename: file.name, mimeType: file.type, dataBase64: base64 })
-    });
-    const data = await r.json();
-    if (!r.ok) return toast(data.error || "تعذر رفع الملف", true);
     if (kind === "banner") {
       const target = document.getElementById("adBanners");
       target.value = (target.value.trim() ? target.value.trim() + "\\n" : "") + data.url;
@@ -353,8 +361,8 @@ async function uploadMedia(inputId, kind) {
     }
     input.value = "";
     toast("تم رفع الملف إلى السحابة ✓");
-  } catch {
-    toast("تعذر رفع الملف", true);
+  } catch (err) {
+    toast((err && err.message) || "تعذر رفع الملف", true);
   } finally {
     btn.disabled = false;
     btn.textContent = kind === "banner" ? "رفع وإضافة البانر" : "رفع ملف الفلاش";

@@ -206,7 +206,7 @@ export const SUBMIT_AD_WEB_HTML = `<!doctype html>
       </div>
 
       <div id="imageCard" class="card" style="margin-bottom:12px;">
-        <p class="section-title" id="imageCardTitle">4. رفع بنر إعلاني (حتى 4 صور — حد أقصى 8 ميجا للصورة)</p>
+        <p class="section-title" id="imageCardTitle">4. رفع بنر إعلاني (حتى 4 صور — حد أقصى 20 ميجا للصورة)</p>
         <label class="file-btn">
           <span id="imgBtnLabel">📷 اختيار صور / بنر من الهاتف</span>
           <input id="imageInput" type="file" accept="image/*" multiple />
@@ -217,7 +217,7 @@ export const SUBMIT_AD_WEB_HTML = `<!doctype html>
       </div>
 
       <div id="videoCard" class="card hidden" style="margin-bottom:12px;">
-        <p class="section-title">4. رفع فيديو الإعلان (حد أقصى 8 ميجابايت)</p>
+        <p class="section-title">4. رفع فيديو الإعلان (حد أقصى 20 ميجابايت)</p>
         <label class="file-btn">
           <span id="vidBtnLabel">🎬 اختيار فيديو من الهاتف</span>
           <input id="videoInput" type="file" accept="video/*,image/gif" />
@@ -225,7 +225,7 @@ export const SUBMIT_AD_WEB_HTML = `<!doctype html>
         <div id="vidProgress" class="progress-bar"><div></div></div>
         <div id="vidStatus" class="ok-note"></div>
         <video id="vidPreview" class="video-preview hidden" controls playsinline></video>
-        <label>أو الصق رابط الفيديو المباشر (للفيديوهات الأكبر من 8 ميجا)</label>
+        <label>أو الصق رابط الفيديو المباشر (للفيديوهات الأكبر من 20 ميجا)</label>
         <input id="videoUrl" class="ltr" type="url" placeholder="https://.../promo.mp4" />
       </div>
 
@@ -256,7 +256,7 @@ export const SUBMIT_AD_WEB_HTML = `<!doctype html>
 
   <script>
     const WA_DIGITS = "201005352684";
-    const MAX_BYTES = 8 * 1024 * 1024;
+    const MAX_BYTES = 20 * 1024 * 1024;
     let adType = "banner";
     let selectedDays = 7;
     let useCustomDays = false;
@@ -296,10 +296,10 @@ export const SUBMIT_AD_WEB_HTML = `<!doctype html>
       $("imageCard").classList.toggle("hidden", adType !== "banner" && adType !== "image");
       $("videoCard").classList.toggle("hidden", adType !== "video");
       if (adType === "banner") {
-        $("imageCardTitle").textContent = "4. رفع بنر إعلاني (حتى 4 صور — حد أقصى 8 ميجا للصورة)";
+        $("imageCardTitle").textContent = "4. رفع بنر إعلاني (حتى 4 صور — حد أقصى 20 ميجا للصورة)";
         $("imageInput").multiple = true;
       } else if (adType === "image") {
-        $("imageCardTitle").textContent = "4. رفع صورة الإعلان (حد أقصى 8 ميجا)";
+        $("imageCardTitle").textContent = "4. رفع صورة الإعلان (حد أقصى 20 ميجا)";
         $("imageInput").multiple = false;
       }
     }
@@ -354,22 +354,25 @@ export const SUBMIT_AD_WEB_HTML = `<!doctype html>
       return mime.startsWith("video/") ? "video.mp4" : "banner.jpg";
     }
 
-    function uploadBinary(file, progressEl) {
+    function uploadBinary(file, progressEl, statusEl) {
       return new Promise((resolve, reject) => {
         if (file.size > MAX_BYTES) {
           const mb = (file.size / (1024 * 1024)).toFixed(1);
-          reject(new Error("حجم الملف " + mb + " ميجابايت — الحد الأقصى المسموح 8 ميجابايت."));
+          reject(new Error("حجم الملف " + mb + " ميجابايت — الحد الأقصى المسموح 20 ميجابايت."));
           return;
         }
         const bar = progressEl.querySelector("div");
         progressEl.style.display = "block";
         bar.style.width = "5%";
         const xhr = new XMLHttpRequest();
+        xhr.timeout = 180000;
         xhr.open("POST", "/api/ads/upload-binary?filename=" + encodeURIComponent(guessExt(file)));
         xhr.setRequestHeader("Content-Type", "application/octet-stream");
         xhr.upload.onprogress = (ev) => {
           if (ev.lengthComputable) {
-            bar.style.width = Math.min(95, Math.round((ev.loaded / ev.total) * 95)) + "%";
+            const pct = Math.min(95, Math.round((ev.loaded / ev.total) * 95));
+            bar.style.width = pct + "%";
+            if (statusEl) statusEl.textContent = "جارٍ الرفع إلى السيرفر (" + pct + "%)…";
           }
         };
         xhr.onload = () => {
@@ -388,6 +391,10 @@ export const SUBMIT_AD_WEB_HTML = `<!doctype html>
         xhr.onerror = () => {
           progressEl.style.display = "none";
           reject(new Error("تعذّر الاتصال بالسيرفر أثناء الرفع."));
+        };
+        xhr.ontimeout = () => {
+          progressEl.style.display = "none";
+          reject(new Error("انتهت مهلة الرفع — تحقق من سرعة الإنترنت وحاول مجددًا."));
         };
         xhr.send(file);
       });
@@ -421,7 +428,7 @@ export const SUBMIT_AD_WEB_HTML = `<!doctype html>
       try {
         let added = 0;
         for (const f of files) {
-          const url = await uploadBinary(f, $("imgProgress"));
+          const url = await uploadBinary(f, $("imgProgress"), $("imgStatus"));
           if (!banners.includes(url)) { banners.push(url); added++; }
         }
         banners = banners.slice(0, 6);
@@ -443,7 +450,7 @@ export const SUBMIT_AD_WEB_HTML = `<!doctype html>
       showErr("");
       $("vidStatus").textContent = "جارٍ رفع الفيديو…";
       try {
-        const url = await uploadBinary(file, $("vidProgress"));
+        const url = await uploadBinary(file, $("vidProgress"), $("vidStatus"));
         uploadedVideoUrl = url;
         $("videoUrl").value = url;
         $("vidPreview").src = url;

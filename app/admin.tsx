@@ -371,7 +371,7 @@ export default function AdminPanelScreen() {
         );
       } else {
         setMediaUploadNote("");
-        Alert.alert("تنبيه", lastError || "تعذّر رفع الصورة (الحد الأقصى 8 ميجابايت).");
+        Alert.alert("تنبيه", lastError || "تعذّر رفع الصورة (الحد الأقصى 20 ميجابايت).");
       }
     } catch {
       setMediaUploadNote("");
@@ -392,9 +392,9 @@ export default function AdminPanelScreen() {
       });
       if (res.canceled || !Array.isArray(res.assets) || !res.assets[0]?.uri) return;
       const asset = res.assets[0];
-      if (typeof asset.size === "number" && asset.size > 8 * 1024 * 1024) {
+      if (typeof asset.size === "number" && asset.size > 20 * 1024 * 1024) {
         const mb = (asset.size / (1024 * 1024)).toFixed(1);
-        Alert.alert("الفيديو أكبر من الحد المسموح", `حجم الفيديو ${mb} ميجابايت — الحد الأقصى 8 ميجابايت.`);
+        Alert.alert("الفيديو أكبر من الحد المسموح", `حجم الفيديو ${mb} ميجابايت — الحد الأقصى 20 ميجابايت.`);
         return;
       }
       setUploadingMedia(true);
@@ -409,7 +409,7 @@ export default function AdminPanelScreen() {
         );
       } else {
         setMediaUploadNote("");
-        Alert.alert("تنبيه", uploaded.error || "تعذّر رفع الفيديو (الحد الأقصى 8 ميجابايت).");
+        Alert.alert("تنبيه", uploaded.error || "تعذّر رفع الفيديو (الحد الأقصى 20 ميجابايت).");
       }
     } catch {
       setMediaUploadNote("");

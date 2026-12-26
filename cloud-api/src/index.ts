@@ -33,7 +33,7 @@ const MANIFEST_URLS = [
 ];
 const OTA_CACHE_MS = 30_000;
 const CHUNK_CHAR_SIZE = 700_000; // stays comfortably under Firestore's 1 MiB document limit
-const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const ALLOWED_MEDIA_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".m4v", ".webm"]);
 const MEDIA_MIME_MAP: Record<string, string> = {
   ".png": "image/png",
@@ -96,7 +96,7 @@ async function firestoreGet(docPath: string): Promise<FirestoreFields | null> {
   const token = await getGcpAccessToken();
   const res = await fetch(firestoreDocUrl(docPath), {
     headers: { Authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout(6000),
+    signal: AbortSignal.timeout(12_000),
   });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Firestore GET ${docPath} failed: ${res.status}`);
@@ -113,12 +113,44 @@ async function firestoreSet(docPath: string, fields: FirestoreFields): Promise<v
       "Content-Type": "application/json",
     },
     body: JSON.stringify({ fields }),
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     throw new Error(`Firestore PATCH ${docPath} failed: ${res.status} ${text.slice(0, 200)}`);
   }
+}
+
+async function runInBatches<T, R>(items: T[], batchSize: number, fn: (item: T, idx: number) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let i = 0; i < items.length; i += batchSize) {
+    const slice = items.slice(i, i + batchSize);
+    const batchResults = await Promise.all(slice.map((item, offset) => fn(item, i + offset)));
+    results.push(...batchResults);
+  }
+  return results;
+}
+
+const MAX_MEDIA_CACHE_BYTES = 32 * 1024 * 1024;
+const mediaMemoryCache = new Map<string, { mimeType: string; bytes: Buffer }>();
+let mediaCacheTotalBytes = 0;
+
+function putMediaCache(fileId: string, mimeType: string, bytes: Buffer): void {
+  if (bytes.length === 0 || bytes.length > MAX_MEDIA_CACHE_BYTES) return;
+  const existing = mediaMemoryCache.get(fileId);
+  if (existing) {
+    mediaCacheTotalBytes -= existing.bytes.length;
+    mediaMemoryCache.delete(fileId);
+  }
+  while (mediaCacheTotalBytes + bytes.length > MAX_MEDIA_CACHE_BYTES && mediaMemoryCache.size > 0) {
+    const oldestKey = mediaMemoryCache.keys().next().value;
+    if (!oldestKey) break;
+    const evicted = mediaMemoryCache.get(oldestKey);
+    mediaMemoryCache.delete(oldestKey);
+    if (evicted) mediaCacheTotalBytes -= evicted.bytes.length;
+  }
+  mediaMemoryCache.set(fileId, { mimeType, bytes });
+  mediaCacheTotalBytes += bytes.length;
 }
 
 async function firestoreList(collectionPath: string): Promise<Array<{ name: string; fields: FirestoreFields }>> {
@@ -171,7 +203,7 @@ async function storeMediaBuffer(
   buf: Buffer,
 ): Promise<{ ok: true; url: string; filename: string } | { ok: false; error: string }> {
   if (buf.length === 0 || buf.length > MAX_UPLOAD_BYTES) {
-    return { ok: false, error: "حجم الملف يجب أن يكون أقل من 8 ميجابايت" };
+    return { ok: false, error: "حجم الملف يجب أن يكون 20 ميجابايت أو أقل" };
   }
   const extRaw = path.extname(rawName || "banner.jpg").toLowerCase();
   const ext = ALLOWED_MEDIA_EXTS.has(extRaw) ? extRaw : ".jpg";
@@ -180,12 +212,13 @@ async function storeMediaBuffer(
   const normalizedB64 = buf.toString("base64");
   const chunkCount = Math.ceil(normalizedB64.length / CHUNK_CHAR_SIZE);
 
-  await Promise.all(
-    Array.from({ length: chunkCount }, (_, i) =>
+  await runInBatches(
+    Array.from({ length: chunkCount }, (_, i) => i),
+    10,
+    (i) =>
       firestoreSet(`adMediaChunks/${fileId}_${i}`, {
         data: { stringValue: normalizedB64.slice(i * CHUNK_CHAR_SIZE, (i + 1) * CHUNK_CHAR_SIZE) },
       }),
-    ),
   );
   await firestoreSet(`adMedia/${fileId}`, {
     mimeType: { stringValue: mimeType },
@@ -193,6 +226,7 @@ async function storeMediaBuffer(
     sizeBytes: { integerValue: String(buf.length) },
     createdAt: { stringValue: new Date().toISOString() },
   });
+  putMediaCache(fileId, mimeType, buf);
 
   const proto = String(req.headers["x-forwarded-proto"] || "https").split(",")[0].trim();
   const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
@@ -878,7 +912,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 429, { error: "تم تجاوز الحد المسموح للرفع مؤقتًا، حاول بعد دقائق." });
         return;
       }
-      const body = await readJsonBody(req);
+      const body = await readJsonBody(req, 30 * 1024 * 1024);
       const rawName = typeof body.filename === "string" ? body.filename : "banner.jpg";
       const rawB64 = typeof body.dataBase64 === "string" ? body.dataBase64 : "";
       const stored = await storeMediaChunked(req, rawName, rawB64);
@@ -1157,70 +1191,116 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 401, { error: "غير مصرح" });
         return;
       }
-      const body = await readJsonBody(req);
+      const body = await readJsonBody(req, 30 * 1024 * 1024);
       const rawName = typeof body.filename === "string" ? body.filename : "banner.jpg";
-      const rawB64 = typeof body.dataBase64 === "string" ? body.dataBase64.trim() : "";
-      const cleanB64 = rawB64.replace(/^data:[^;]+;base64,/, "");
-      if (!cleanB64) {
-        sendJson(res, 400, { error: "لا توجد بيانات للملف" });
+      const rawB64 = typeof body.dataBase64 === "string" ? body.dataBase64 : "";
+      const stored = await storeMediaChunked(req, rawName, rawB64);
+      if (!stored.ok) {
+        sendJson(res, 400, { error: stored.error });
         return;
       }
-      const buf = Buffer.from(cleanB64, "base64");
-      if (buf.length === 0 || buf.length > MAX_UPLOAD_BYTES) {
-        sendJson(res, 400, { error: "حجم الملف يجب أن يكون أقل من 8 ميجابايت" });
-        return;
-      }
-      const extRaw = path.extname(rawName).toLowerCase();
-      const ext = ALLOWED_MEDIA_EXTS.has(extRaw) ? extRaw : ".jpg";
-      const mimeType = MEDIA_MIME_MAP[ext] || "application/octet-stream";
-      const fileId = `banner-${Date.now().toString(36)}-${crypto.randomBytes(4).toString("hex")}${ext}`;
-      const normalizedB64 = buf.toString("base64");
-      const chunkCount = Math.ceil(normalizedB64.length / CHUNK_CHAR_SIZE);
-
-      await Promise.all(
-        Array.from({ length: chunkCount }, (_, i) =>
-          firestoreSet(`adMediaChunks/${fileId}_${i}`, {
-            data: { stringValue: normalizedB64.slice(i * CHUNK_CHAR_SIZE, (i + 1) * CHUNK_CHAR_SIZE) },
-          }),
-        ),
-      );
-      await firestoreSet(`adMedia/${fileId}`, {
-        mimeType: { stringValue: mimeType },
-        chunkCount: { integerValue: String(chunkCount) },
-        sizeBytes: { integerValue: String(buf.length) },
-        createdAt: { stringValue: new Date().toISOString() },
-      });
-
-      const proto = String(req.headers["x-forwarded-proto"] || "https").split(",")[0].trim();
-      const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
-      const url = host ? `${proto}://${host}/ad-media/${fileId}` : `/ad-media/${fileId}`;
-      sendJson(res, 200, { ok: true, url, filename: fileId });
+      sendJson(res, 200, stored);
       return;
     }
 
-    if (pathname.startsWith("/ad-media/") && method === "GET") {
+    if (pathname.startsWith("/ad-media/") && (method === "GET" || method === "HEAD")) {
       const fileId = path.basename(pathname.slice("/ad-media/".length));
       if (!/^[a-zA-Z0-9._-]+$/.test(fileId)) {
         res.writeHead(400);
         res.end();
         return;
       }
-      const meta = await firestoreGet(`adMedia/${fileId}`);
-      if (!meta?.chunkCount?.integerValue) {
-        res.writeHead(404);
+
+      let cached = mediaMemoryCache.get(fileId);
+      if (!cached && method === "HEAD") {
+        const meta = await firestoreGet(`adMedia/${fileId}`);
+        if (!meta?.sizeBytes?.integerValue) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": meta.mimeType?.stringValue || "application/octet-stream",
+          "Content-Length": meta.sizeBytes.integerValue,
+          "Accept-Ranges": "bytes",
+          "Cache-Control": "public, max-age=31536000, immutable",
+          "Access-Control-Allow-Origin": "*",
+        });
         res.end();
         return;
       }
-      const count = Number.parseInt(meta.chunkCount.integerValue, 10) || 0;
-      const parts = await Promise.all(
-        Array.from({ length: count }, (_, i) => firestoreGet(`adMediaChunks/${fileId}_${i}`)),
-      );
-      const b64 = parts.map((p) => p?.data?.stringValue || "").join("");
-      const bytes = Buffer.from(b64, "base64");
-      const mimeType = meta.mimeType?.stringValue || "application/octet-stream";
+
+      if (!cached) {
+        const meta = await firestoreGet(`adMedia/${fileId}`);
+        if (!meta?.chunkCount?.integerValue) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const count = Number.parseInt(meta.chunkCount.integerValue, 10) || 0;
+        const parts = await runInBatches(
+          Array.from({ length: count }, (_, i) => i),
+          10,
+          (i) => firestoreGet(`adMediaChunks/${fileId}_${i}`),
+        );
+        if (parts.some((p) => !p?.data?.stringValue)) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const b64 = parts.map((p) => p?.data?.stringValue || "").join("");
+        const bytes = Buffer.from(b64, "base64");
+        const mimeType = meta.mimeType?.stringValue || "application/octet-stream";
+        cached = { mimeType, bytes };
+        putMediaCache(fileId, mimeType, bytes);
+      }
+
+      const { bytes, mimeType } = cached;
+      if (method === "HEAD") {
+        res.writeHead(200, {
+          "Content-Type": mimeType,
+          "Content-Length": String(bytes.length),
+          "Accept-Ranges": "bytes",
+          "Cache-Control": "public, max-age=31536000, immutable",
+          "Access-Control-Allow-Origin": "*",
+        });
+        res.end();
+        return;
+      }
+
+      const rangeHeader = String(req.headers.range || "").trim();
+      if (rangeHeader.startsWith("bytes=") && bytes.length > 0) {
+        const firstSpec = (rangeHeader.slice(6).split(",")[0] || "").trim();
+        const [startStr = "", endStr = ""] = firstSpec.split("-");
+        let start = startStr ? Number.parseInt(startStr, 10) : NaN;
+        let end = endStr ? Number.parseInt(endStr, 10) : bytes.length - 1;
+        if (Number.isNaN(start) && !Number.isNaN(end)) {
+          start = Math.max(0, bytes.length - end);
+          end = bytes.length - 1;
+        }
+        if (Number.isNaN(start) || start < 0 || start >= bytes.length || Number.isNaN(end) || end < start) {
+          res.writeHead(416, { "Content-Range": `bytes */${bytes.length}` });
+          res.end();
+          return;
+        }
+        end = Math.min(end, bytes.length - 1);
+        const slice = bytes.subarray(start, end + 1);
+        res.writeHead(206, {
+          "Content-Type": mimeType,
+          "Content-Length": String(slice.length),
+          "Content-Range": `bytes ${start}-${end}/${bytes.length}`,
+          "Accept-Ranges": "bytes",
+          "Cache-Control": "public, max-age=31536000, immutable",
+          "Access-Control-Allow-Origin": "*",
+        });
+        res.end(slice);
+        return;
+      }
+
       res.writeHead(200, {
         "Content-Type": mimeType,
         "Content-Length": String(bytes.length),
+        "Accept-Ranges": "bytes",
         "Cache-Control": "public, max-age=31536000, immutable",
         "Access-Control-Allow-Origin": "*",
       });
