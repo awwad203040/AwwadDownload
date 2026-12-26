@@ -4,7 +4,6 @@ import {
   Dimensions,
   Easing,
   type GestureResponderEvent,
-  I18nManager,
   Linking,
   Pressable,
   StyleSheet,
@@ -31,8 +30,8 @@ import {
 } from "@/shared/app-control";
 
 const CARD_GAP = 10;
-const AUTO_SLIDE_MS = 3400;
-const FIRST_GLIDE_MS = 2200;
+const AUTO_SLIDE_MS = 3000;
+const FIRST_GLIDE_MS = 3000;
 
 async function openSubmitAdPage() {
   const url = `${getControlApiBaseUrl()}/submit-ad`;
@@ -146,7 +145,7 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
       const st = stepRef.current;
       if (n <= 1 || st <= 0) return;
       if (userInitiated) {
-        pauseUntilRef.current = Date.now() + 4500;
+        pauseUntilRef.current = Date.now() + AUTO_SLIDE_MS;
       }
       slotRef.current = nextSlot;
       setActiveIndex(carouselActiveAdIndex(nextSlot, n));
@@ -154,7 +153,7 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
       baseOffsetRef.current = targetX;
       Animated.timing(translateX, {
         toValue: targetX,
-        duration: 460,
+        duration: userInitiated ? 360 : 480,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }).start(({ finished }) => {
@@ -176,7 +175,7 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
     animateToSlotRef.current = animateToSlot;
   }, [animateToSlot]);
 
-  // First smooth glide quickly (2.2s) then repeat every 3.4s from Left -> Right
+  // Move smoothly every 3 seconds from Left -> Right
   useEffect(() => {
     if (!isMulti) return;
     let intervalTimer: ReturnType<typeof setInterval> | null = null;
@@ -184,6 +183,14 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
       if (isDraggingRef.current) return;
       if (Date.now() < pauseUntilRef.current) return;
       const n = countRef.current;
+      const st = stepRef.current;
+      const recentered = recenterInfiniteCarouselSlot(slotRef.current, n);
+      if (recentered !== slotRef.current && st > 0) {
+        slotRef.current = recentered;
+        const centeredX = -(recentered * st);
+        baseOffsetRef.current = centeredX;
+        translateX.setValue(centeredX);
+      }
       animateToSlotRef.current(stepCarouselLeftToRight(slotRef.current, n), false);
     };
     const firstTimer = setTimeout(() => {
@@ -195,7 +202,7 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
       clearTimeout(firstTimer);
       if (intervalTimer) clearInterval(intervalTimer);
     };
-  }, [adsSignature, isMulti]);
+  }, [adsSignature, isMulti, translateX]);
 
   const handleStartCapture = useCallback((e: GestureResponderEvent) => {
     touchOriginRef.current = {
@@ -211,7 +218,7 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
       if (!isMulti) return false;
       const dx = e.nativeEvent.pageX - touchOriginRef.current.x;
       const dy = e.nativeEvent.pageY - touchOriginRef.current.y;
-      return Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.1;
+      return Math.abs(dx) > 5 && Math.abs(dx) >= Math.abs(dy);
     },
     [isMulti],
   );
@@ -219,9 +226,20 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
   const handlePanGrant = useCallback(() => {
     isDraggingRef.current = true;
     pauseUntilRef.current = Date.now() + 6000;
+    const n = countRef.current;
+    const st = stepRef.current;
     dragStartXRef.current = baseOffsetRef.current;
     translateX.stopAnimation((val) => {
-      dragStartXRef.current = val;
+      let currentVal = Number.isFinite(val) ? val : baseOffsetRef.current;
+      const recentered = recenterInfiniteCarouselSlot(slotRef.current, n);
+      if (recentered !== slotRef.current && st > 0) {
+        const deltaX = -((recentered - slotRef.current) * st);
+        slotRef.current = recentered;
+        currentVal += deltaX;
+        baseOffsetRef.current = -(recentered * st);
+        translateX.setValue(currentVal);
+      }
+      dragStartXRef.current = currentVal;
     });
   }, [translateX]);
 
@@ -239,10 +257,10 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
       const dx = e.nativeEvent.pageX - touchOriginRef.current.x;
       const dt = Math.max(16, Date.now() - touchOriginRef.current.t);
       const vx = dx / dt; // px per ms
-      const threshold = Math.min(48, cardWidth * 0.16);
-      if (dx > threshold || vx > 0.3) {
+      const threshold = Math.min(34, cardWidth * 0.12);
+      if (dx > threshold || vx > 0.18) {
         animateToSlot(stepCarouselLeftToRight(slotRef.current, count), true);
-      } else if (dx < -threshold || vx < -0.3) {
+      } else if (dx < -threshold || vx < -0.18) {
         animateToSlot(stepCarouselRightToLeft(slotRef.current, count), true);
       } else {
         animateToSlot(slotRef.current, true);
@@ -300,9 +318,7 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
 
   const handlePressWhatsApp = (ad: AdBannerItem, e: { stopPropagation?: () => void }) => {
     e.stopPropagation?.();
-    const waPhone = cleanWhatsAppDisplayPhone(
-      ad.contactPhone || (ad.id === "ad-default-promo" ? DEFAULT_ADVERTISER_WHATSAPP : ""),
-    );
+    const waPhone = cleanWhatsAppDisplayPhone(ad.contactPhone || DEFAULT_ADVERTISER_WHATSAPP);
     const waDigits = waPhone ? normalizeWhatsAppDigits(waPhone) : "";
     if (!waDigits) return;
     onPressAd?.(ad);
@@ -326,9 +342,7 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
     const displayThumb = thumbUri || (!flashIsVideo && hasFlashMedia ? ad.flashMediaUrl : "");
     const bannerCount = ad.banners?.length || (ad.imageUrl ? 1 : 0);
     const typeText = ad.badgeText || (ad.adType ? adContentTypeLabel(ad.adType) : "إعلان");
-    const waPhone = cleanWhatsAppDisplayPhone(
-      ad.contactPhone || (ad.id === "ad-default-promo" ? DEFAULT_ADVERTISER_WHATSAPP : ""),
-    );
+    const waPhone = cleanWhatsAppDisplayPhone(ad.contactPhone || DEFAULT_ADVERTISER_WHATSAPP);
     const waDigits = waPhone ? normalizeWhatsAppDigits(waPhone) : "";
     const hasBackPageContent =
       ad.openMode !== "direct" || !!ad.fullDescription || bannerCount > 0 || hasFlashMedia;
@@ -424,11 +438,15 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
               hitSlop={4}
               style={({ pressed }) => [s.waBar, pressed && s.pressed]}
             >
-              <MaterialCommunityIcons name="whatsapp" size={16} color="#86EFAC" />
-              <Text style={s.waBarText} numberOfLines={1}>
-                واتساب للتواصل والإعلان:{" "}
-                <Text style={{ writingDirection: "ltr" }}>{waPhone}</Text>
-              </Text>
+              <MaterialCommunityIcons name="whatsapp" size={17} color="#86EFAC" />
+              <View style={s.waTextWrap}>
+                <Text style={s.waLabel}>التواصل عبر واتساب</Text>
+                <View style={s.waNumPill}>
+                  <Text style={s.waNumberText} selectable>
+                    {waPhone}
+                  </Text>
+                </View>
+              </View>
               <View style={s.waChip}>
                 <Text style={s.waChipText}>مراسلة</Text>
               </View>
@@ -466,7 +484,6 @@ export function AdBanner({ ads, placement, onPressAd, showSubmitButton = false }
               s.track,
               {
                 width: loopedAds.length * step,
-                flexDirection: I18nManager.isRTL ? "row-reverse" : "row",
                 transform: [{ translateX }],
               },
             ]}
@@ -523,8 +540,11 @@ const s = StyleSheet.create({
   wrap: { gap: 6 },
   viewport: {
     overflow: "hidden",
+    direction: "ltr",
   },
   track: {
+    flexDirection: "row",
+    direction: "ltr",
     gap: CARD_GAP,
     alignItems: "stretch",
   },
@@ -652,9 +672,34 @@ const s = StyleSheet.create({
     borderTopColor: "#FFFFFF28",
     flexDirection: "row-reverse",
     alignItems: "center",
-    gap: 7,
+    gap: 8,
   },
-  waBarText: { flex: 1, color: "#ECFDF5", fontSize: 12, fontWeight: "700", textAlign: "right" },
+  waTextWrap: {
+    flex: 1,
+    flexDirection: "row-reverse",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 6,
+  },
+  waLabel: {
+    color: "#ECFDF5",
+    fontSize: 11.5,
+    fontWeight: "800",
+    textAlign: "right",
+  },
+  waNumPill: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+  },
+  waNumberText: {
+    color: "#0F463B",
+    fontSize: 12.5,
+    fontWeight: "900",
+    writingDirection: "ltr",
+    letterSpacing: 0.4,
+  },
   waChip: {
     backgroundColor: "#16A34A",
     borderRadius: 10,
