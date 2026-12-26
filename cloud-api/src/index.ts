@@ -164,14 +164,11 @@ function isRateLimited(req: http.IncomingMessage, bucket: string, maxRequests: n
   return false;
 }
 
-async function storeMediaChunked(
+async function storeMediaBuffer(
   req: http.IncomingMessage,
   rawName: string,
-  rawB64: string,
+  buf: Buffer,
 ): Promise<{ ok: true; url: string; filename: string } | { ok: false; error: string }> {
-  const cleanB64 = rawB64.trim().replace(/^data:[^;]+;base64,/, "");
-  if (!cleanB64) return { ok: false, error: "لا توجد بيانات للملف" };
-  const buf = Buffer.from(cleanB64, "base64");
   if (buf.length === 0 || buf.length > MAX_UPLOAD_BYTES) {
     return { ok: false, error: "حجم الملف يجب أن يكون أقل من 8 ميجابايت" };
   }
@@ -200,6 +197,30 @@ async function storeMediaChunked(
   const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
   const url = host ? `${proto}://${host}/ad-media/${fileId}` : `/ad-media/${fileId}`;
   return { ok: true, url, filename: fileId };
+}
+
+async function storeMediaChunked(
+  req: http.IncomingMessage,
+  rawName: string,
+  rawB64: string,
+): Promise<{ ok: true; url: string; filename: string } | { ok: false; error: string }> {
+  const cleanB64 = rawB64.trim().replace(/^data:[^;]+;base64,/, "");
+  if (!cleanB64) return { ok: false, error: "لا توجد بيانات للملف" };
+  return storeMediaBuffer(req, rawName, Buffer.from(cleanB64, "base64"));
+}
+
+async function readRawBody(req: http.IncomingMessage, maxBytes = MAX_UPLOAD_BYTES): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new Error("PAYLOAD_TOO_LARGE");
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
 }
 
 function hashPin(pin: string): string {
@@ -840,6 +861,39 @@ const server = http.createServer(async (req, res) => {
       const rawName = typeof body.filename === "string" ? body.filename : "banner.jpg";
       const rawB64 = typeof body.dataBase64 === "string" ? body.dataBase64 : "";
       const stored = await storeMediaChunked(req, rawName, rawB64);
+      if (!stored.ok) {
+        sendJson(res, 400, { error: stored.error });
+        return;
+      }
+      sendJson(res, 200, stored);
+      return;
+    }
+
+    if (pathname === "/api/ads/upload-binary" && method === "POST") {
+      if (isRateLimited(req, "pub-upload", 12, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: "تم تجاوز الحد المسموح للرفع مؤقتًا، حاول بعد دقائق." });
+        return;
+      }
+      const rawName = String(reqUrl.searchParams.get("filename") || req.headers["x-filename"] || "banner.jpg");
+      const buf = await readRawBody(req, MAX_UPLOAD_BYTES);
+      const stored = await storeMediaBuffer(req, rawName, buf);
+      if (!stored.ok) {
+        sendJson(res, 400, { error: stored.error });
+        return;
+      }
+      sendJson(res, 200, stored);
+      return;
+    }
+
+    if (pathname === "/api/admin/upload-binary" && method === "POST") {
+      const state = await getStoredState();
+      if (!isAuthorized(req, state)) {
+        sendJson(res, 401, { error: "غير مصرح" });
+        return;
+      }
+      const rawName = String(reqUrl.searchParams.get("filename") || req.headers["x-filename"] || "banner.jpg");
+      const buf = await readRawBody(req, MAX_UPLOAD_BYTES);
+      const stored = await storeMediaBuffer(req, rawName, buf);
       if (!stored.ok) {
         sendJson(res, 400, { error: stored.error });
         return;

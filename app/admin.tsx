@@ -339,29 +339,40 @@ export default function AdminPanelScreen() {
   };
 
   const pickBannerImagesFromPhone = async () => {
+    if (uploadingMedia) return;
     try {
       const res = await DocumentPicker.getDocumentAsync({
-        type: ["image/*"],
+        type: "image/*",
         multiple: true,
-        copyToCacheDirectory: true,
+        copyToCacheDirectory: false,
+        base64: false,
       });
-      if (res.canceled || !res.assets?.length) return;
+      if (res.canceled || !Array.isArray(res.assets) || res.assets.length === 0) return;
       setUploadingMedia(true);
-      setMediaUploadNote("");
+      setMediaUploadNote("جارٍ رفع الصور…");
       const stored: string[] = [];
       let remoteCount = 0;
+      let lastError = "";
       for (const asset of res.assets.slice(0, 6)) {
-        const uploaded = await uploadAdMediaFile(asset.uri, asset.name);
-        stored.push(uploaded.url);
+        if (!asset?.uri) continue;
+        const uploaded = await uploadAdMediaFile(asset.uri, asset.name, asset.size);
+        if (uploaded.url) stored.push(uploaded.url);
+        else if (uploaded.error) lastError = uploaded.error;
         if (uploaded.uploadedRemote) remoteCount += 1;
       }
-      setAdBanners((prev) => Array.from(new Set([...prev, ...stored])).slice(0, 10));
-      setMediaUploadNote(
-        remoteCount > 0
-          ? `تم رفع ${stored.length} صورة بانر على الخادم لتظهر لكل المستخدمين ✓`
-          : `⚠️ تم حفظ ${stored.length} صورة محليًا على هذا الجهاز فقط — لرفعها للمستخدمين يجب تفعيل/إعادة نشر الخادم أولًا.`,
-      );
+      if (stored.length > 0) {
+        setAdBanners((prev) => Array.from(new Set([...prev, ...stored])).slice(0, 10));
+        setMediaUploadNote(
+          remoteCount > 0
+            ? `تم رفع ${stored.length} صورة بانر على الخادم لتظهر لكل المستخدمين ✓`
+            : `⚠️ تم حفظ ${stored.length} صورة محليًا على هذا الجهاز فقط — ${lastError || "تأكد من الاتصال بالخادم."}`,
+        );
+      } else {
+        setMediaUploadNote("");
+        Alert.alert("تنبيه", lastError || "تعذّر رفع الصورة (الحد الأقصى 8 ميجابايت).");
+      }
     } catch {
+      setMediaUploadNote("");
       Alert.alert("تنبيه", "تعذّر قراءة الصورة المختارة من الجهاز.");
     } finally {
       setUploadingMedia(false);
@@ -369,24 +380,37 @@ export default function AdminPanelScreen() {
   };
 
   const pickFlashMediaFromPhone = async () => {
+    if (uploadingMedia) return;
     try {
       const res = await DocumentPicker.getDocumentAsync({
-        type: ["video/*", "image/gif", "image/webp", "image/*"],
+        type: "video/*",
         multiple: false,
-        copyToCacheDirectory: true,
+        copyToCacheDirectory: false,
+        base64: false,
       });
-      if (res.canceled || !res.assets?.[0]) return;
-      setUploadingMedia(true);
-      setMediaUploadNote("");
+      if (res.canceled || !Array.isArray(res.assets) || !res.assets[0]?.uri) return;
       const asset = res.assets[0];
-      const uploaded = await uploadAdMediaFile(asset.uri, asset.name);
-      setAdFlashMediaUrl(uploaded.url);
-      setMediaUploadNote(
-        uploaded.uploadedRemote
-          ? "تم رفع ملف الفلاش / الفيديو على الخادم لتظهر لكل المستخدمين ✓"
-          : "⚠️ تم حفظ الملف محليًا على هذا الجهاز فقط — لرفعه للمستخدمين يجب تفعيل/إعادة نشر الخادم أولًا.",
-      );
+      if (typeof asset.size === "number" && asset.size > 8 * 1024 * 1024) {
+        const mb = (asset.size / (1024 * 1024)).toFixed(1);
+        Alert.alert("الفيديو أكبر من الحد المسموح", `حجم الفيديو ${mb} ميجابايت — الحد الأقصى 8 ميجابايت.`);
+        return;
+      }
+      setUploadingMedia(true);
+      setMediaUploadNote("جارٍ رفع الفيديو…");
+      const uploaded = await uploadAdMediaFile(asset.uri, asset.name, asset.size);
+      if (uploaded.url) {
+        setAdFlashMediaUrl(uploaded.url);
+        setMediaUploadNote(
+          uploaded.uploadedRemote
+            ? "تم رفع ملف الفلاش / الفيديو على الخادم لتظهر لكل المستخدمين ✓"
+            : `⚠️ تم حفظ الملف محليًا فقط — ${uploaded.error || "تأكد من الاتصال بالخادم."}`,
+        );
+      } else {
+        setMediaUploadNote("");
+        Alert.alert("تنبيه", uploaded.error || "تعذّر رفع الفيديو (الحد الأقصى 8 ميجابايت).");
+      }
     } catch {
+      setMediaUploadNote("");
       Alert.alert("تنبيه", "تعذّر قراءة ملف الفلاش أو الفيديو من الجهاز.");
     } finally {
       setUploadingMedia(false);

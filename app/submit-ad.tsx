@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -47,6 +47,7 @@ const C = {
 
 export default function SubmitAdScreen() {
   const router = useRouter();
+  const pickingRef = useRef(false);
   const [adType, setAdType] = useState<AdContentType>("banner");
   const [title, setTitle] = useState("");
   const [subtitle, setSubtitle] = useState("");
@@ -69,20 +70,33 @@ export default function SubmitAdScreen() {
 
   const effectiveDays = useCustomDays ? clampDurationDays(customDaysInput, 7) : selectedDays;
 
+  const goBackSafely = () => {
+    try {
+      if (router.canGoBack()) router.back();
+      else router.replace("/" as never);
+    } catch {
+      router.replace("/" as never);
+    }
+  };
+
   const pickImages = async () => {
+    if (pickingRef.current || uploading) return;
+    pickingRef.current = true;
     try {
       const res = await DocumentPicker.getDocumentAsync({
-        type: ["image/*"],
+        type: "image/*",
         multiple: adType === "banner",
-        copyToCacheDirectory: true,
+        copyToCacheDirectory: false,
+        base64: false,
       });
-      if (res.canceled || !res.assets?.length) return;
+      if (res.canceled || !Array.isArray(res.assets) || res.assets.length === 0) return;
       setUploading(true);
-      setUploadNote("");
+      setUploadNote("جارٍ التحقق من الصورة ورفعها…");
       const uploadedUrls: string[] = [];
       let lastError = "";
       for (const asset of res.assets.slice(0, adType === "banner" ? 4 : 1)) {
-        const up = await uploadPublicAdMedia(asset.uri, asset.name);
+        if (!asset?.uri) continue;
+        const up = await uploadPublicAdMedia(asset.uri, asset.name, asset.size);
         if (up.url) uploadedUrls.push(up.url);
         else if (up.error) lastError = up.error;
       }
@@ -90,36 +104,53 @@ export default function SubmitAdScreen() {
         setBanners((prev) => Array.from(new Set([...prev, ...uploadedUrls])).slice(0, 6));
         setUploadNote(`تم رفع ${uploadedUrls.length} صورة بنجاح ✓`);
       } else {
-        Alert.alert("تنبيه", lastError || "تعذّر رفع الصورة.");
+        setUploadNote("");
+        Alert.alert("تنبيه", lastError || "تعذّر رفع الصورة. تأكد أن حجمها أقل من 8 ميجابايت.");
       }
     } catch {
-      Alert.alert("تنبيه", "تعذّر قراءة الصورة من الهاتف.");
+      setUploadNote("");
+      Alert.alert("تنبيه", "تعذّر فتح منتقي الصور على هذا الهاتف. أعد المحاولة.");
     } finally {
+      pickingRef.current = false;
       setUploading(false);
     }
   };
 
   const pickVideo = async () => {
+    if (pickingRef.current || uploading) return;
+    pickingRef.current = true;
     try {
       const res = await DocumentPicker.getDocumentAsync({
-        type: ["video/*", "image/gif"],
+        type: "video/*",
         multiple: false,
-        copyToCacheDirectory: true,
+        copyToCacheDirectory: false,
+        base64: false,
       });
-      if (res.canceled || !res.assets?.[0]) return;
-      setUploading(true);
-      setUploadNote("");
+      if (res.canceled || !Array.isArray(res.assets) || !res.assets[0]?.uri) return;
       const asset = res.assets[0];
-      const up = await uploadPublicAdMedia(asset.uri, asset.name);
+      if (typeof asset.size === "number" && asset.size > 8 * 1024 * 1024) {
+        const mb = (asset.size / (1024 * 1024)).toFixed(1);
+        Alert.alert(
+          "الفيديو أكبر من الحد المسموح",
+          `حجم الفيديو المختار ${mb} ميجابايت، والحد الأقصى للرفع المباشر هو 8 ميجابايت.\nاختر فيديو أقصر أو الصق رابط الفيديو المباشر بالأسفل.`,
+        );
+        return;
+      }
+      setUploading(true);
+      setUploadNote("جارٍ رفع الفيديو الإعلاني…");
+      const up = await uploadPublicAdMedia(asset.uri, asset.name, asset.size);
       if (up.url) {
         setFlashMediaUrl(up.url);
         setUploadNote("تم رفع الفيديو الإعلاني بنجاح ✓");
       } else {
-        Alert.alert("تنبيه", up.error || "تعذّر رفع الفيديو (الحد الأقصى 8 ميجا).");
+        setUploadNote("");
+        Alert.alert("تنبيه", up.error || "تعذّر رفع الفيديو (الحد الأقصى 8 ميجابايت).");
       }
     } catch {
-      Alert.alert("تنبيه", "تعذّر قراءة الفيديو من الهاتف.");
+      setUploadNote("");
+      Alert.alert("تنبيه", "تعذّر فتح منتقي الفيديو على هذا الهاتف. أعد المحاولة أو الصق رابط الفيديو.");
     } finally {
+      pickingRef.current = false;
       setUploading(false);
     }
   };
@@ -192,9 +223,9 @@ export default function SubmitAdScreen() {
   };
 
   return (
-    <ScreenContainer edges={["top", "left", "right", "bottom"]} containerClassName="bg-[#F4F6F4]">
+    <ScreenContainer edges={["top", "left", "right", "bottom"]} style={{ flex: 1, backgroundColor: C.paper }}>
       <View style={s.topBar}>
-        <Pressable onPress={() => router.back()} style={s.backBtn}>
+        <Pressable onPress={goBackSafely} style={s.backBtn}>
           <MaterialCommunityIcons name="arrow-right" size={20} color={C.ink} />
         </Pressable>
         <View style={s.topCopy}>
@@ -225,7 +256,7 @@ export default function SubmitAdScreen() {
 
             <Text style={s.waPhoneHint}>رقم المسؤول: {DEFAULT_ADVERTISER_WHATSAPP}</Text>
 
-            <Pressable onPress={() => router.back()} style={s.secondaryBtn}>
+            <Pressable onPress={goBackSafely} style={s.secondaryBtn}>
               <Text style={s.secondaryBtnText}>العودة للرئيسية</Text>
             </Pressable>
           </View>

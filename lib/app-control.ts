@@ -296,102 +296,171 @@ export async function resetAdminControlConfig(adminPin?: string): Promise<{ conf
   );
 }
 
+const MAX_AD_MEDIA_BYTES = 8 * 1024 * 1024;
+
+function formatMb(bytes: number): string {
+  return (bytes / (1024 * 1024)).toFixed(1);
+}
+
+function guessMediaExt(filename?: string, uri?: string): string {
+  const match = (filename || uri || "").match(/\.(png|jpg|jpeg|webp|gif|mp4|mov|m4v|webm)$/i);
+  return match ? match[0].toLowerCase() : ".jpg";
+}
+
+function safeParseJson<T>(raw: string): T | null {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function prepareTempUploadFile(
+  sourceUri: string,
+  filename?: string,
+  knownSize?: number | null,
+): Promise<{ ok: true; uri: string; cleanup: boolean } | { ok: false; error: string }> {
+  if (typeof knownSize === "number" && knownSize > MAX_AD_MEDIA_BYTES) {
+    return {
+      ok: false,
+      error: `حجم الملف (${formatMb(knownSize)} ميجابايت) أكبر من الحد المسموح (8 ميجابايت). اختر ملفًا أصغر أو الصق رابطًا مباشرًا.`,
+    };
+  }
+  if (typeof knownSize === "number" && knownSize <= 0) {
+    return { ok: false, error: "الملف المختار فارغ أو تعذّر قراءة حجمه." };
+  }
+
+  // Copy content:// URIs asynchronously (off Android main thread) into cache
+  let uploadUri = sourceUri;
+  let cleanup = false;
+  if (sourceUri.startsWith("content://") && FileSystem.cacheDirectory) {
+    const ext = guessMediaExt(filename, sourceUri);
+    const tempDest = `${FileSystem.cacheDirectory}ad-up-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}${ext}`;
+    try {
+      await FileSystem.copyAsync({ from: sourceUri, to: tempDest });
+      uploadUri = tempDest;
+      cleanup = true;
+    } catch {
+      return { ok: false, error: "تعذّر قراءة الملف من الهاتف. جرّب اختيار ملف آخر من المعرض." };
+    }
+  }
+
+  try {
+    const info = await FileSystem.getInfoAsync(uploadUri);
+    if (!info.exists) {
+      if (cleanup) await FileSystem.deleteAsync(uploadUri, { idempotent: true }).catch(() => undefined);
+      return { ok: false, error: "الملف المختار غير موجود أو تعذّر الوصول إليه." };
+    }
+    if (typeof info.size === "number" && info.size > MAX_AD_MEDIA_BYTES) {
+      if (cleanup) await FileSystem.deleteAsync(uploadUri, { idempotent: true }).catch(() => undefined);
+      return {
+        ok: false,
+        error: `حجم الملف (${formatMb(info.size)} ميجابايت) أكبر من الحد المسموح (8 ميجابايت). اختر ملفًا أصغر أو الصق رابطًا مباشرًا.`,
+      };
+    }
+  } catch {
+    // Proceed only if size was already confirmed safe
+    if (typeof knownSize !== "number" || knownSize > MAX_AD_MEDIA_BYTES) {
+      if (cleanup) await FileSystem.deleteAsync(uploadUri, { idempotent: true }).catch(() => undefined);
+      return { ok: false, error: "تعذّر التحقق من حجم الملف. اختر ملفًا أصغر من 8 ميجابايت." };
+    }
+  }
+
+  return { ok: true, uri: uploadUri, cleanup };
+}
+
 export async function uploadAdMediaFile(
   sourceUri: string,
   filename?: string,
-): Promise<{ url: string; uploadedRemote: boolean }> {
+  knownSize?: number | null,
+): Promise<{ url: string; uploadedRemote: boolean; error?: string }> {
+  const prepared = await prepareTempUploadFile(sourceUri, filename, knownSize);
+  if (!prepared.ok) {
+    return { url: "", uploadedRemote: false, error: prepared.error };
+  }
+
   const baseDir = FileSystem.documentDirectory;
-  let localUri = sourceUri;
+  let localUri = prepared.uri;
   if (baseDir) {
     const mediaDir = `${baseDir}ad-media/`;
     await FileSystem.makeDirectoryAsync(mediaDir, { intermediates: true }).catch(() => undefined);
-    const extMatch = (filename || sourceUri).match(/\.(png|jpg|jpeg|webp|gif|mp4|mov|m4v|webm)$/i);
-    const ext = extMatch ? extMatch[0].toLowerCase() : ".jpg";
+    const ext = guessMediaExt(filename, sourceUri);
     const dest = `${mediaDir}ad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}${ext}`;
     try {
-      await FileSystem.copyAsync({ from: sourceUri, to: dest });
+      await FileSystem.copyAsync({ from: prepared.uri, to: dest });
       localUri = dest;
     } catch {
-      localUri = sourceUri;
+      localUri = prepared.uri;
     }
   }
 
   const baseUrl = getControlApiBaseUrl();
-  if (!baseUrl) {
-    return { url: localUri, uploadedRemote: false };
-  }
-
   try {
-    const info = await FileSystem.getInfoAsync(localUri);
-    if (info.exists && typeof info.size === "number" && info.size > 8 * 1024 * 1024) {
-      return { url: localUri, uploadedRemote: false };
-    }
-    const dataBase64 = await FileSystem.readAsStringAsync(localUri, {
-      encoding: FileSystem.EncodingType.Base64,
-    });
     const token = await AsyncStorage.getItem(ADMIN_TOKEN_STORAGE_KEY).catch(() => null);
     const pin = await getStoredAdminPin();
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30000);
-    const res = await fetch(`${baseUrl}/api/admin/upload-media`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        "x-admin-pin": pin,
+    const safeName = encodeURIComponent(filename || `banner${guessMediaExt(filename, sourceUri)}`);
+    const result = await FileSystem.uploadAsync(
+      `${baseUrl}/api/admin/upload-binary?filename=${safeName}`,
+      prepared.uri,
+      {
+        httpMethod: "POST",
+        uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
+        headers: {
+          "Content-Type": "application/octet-stream",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          "x-admin-pin": pin,
+        },
       },
-      body: JSON.stringify({
-        filename: filename || localUri.split("/").pop() || "banner.jpg",
-        dataBase64,
-      }),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (res.ok) {
-      const data = (await res.json()) as { url?: string };
-      if (data.url && /^https?:\/\//i.test(data.url)) {
-        return { url: data.url, uploadedRemote: true };
-      }
+    );
+    const data = safeParseJson<{ ok?: boolean; url?: string; error?: string }>(result.body);
+    if (result.status >= 200 && result.status < 300 && data?.url && /^https?:\/\//i.test(data.url)) {
+      return { url: data.url, uploadedRemote: true };
     }
+    return { url: localUri, uploadedRemote: false, error: data?.error || "تعذّر رفع الملف إلى السيرفر." };
   } catch {
-    // Fallback to local saved file when offline or backend is unreachable
+    return { url: localUri, uploadedRemote: false, error: "تعذّر الاتصال بالسيرفر لرفع الملف." };
+  } finally {
+    if (prepared.cleanup) {
+      await FileSystem.deleteAsync(prepared.uri, { idempotent: true }).catch(() => undefined);
+    }
   }
-
-  return { url: localUri, uploadedRemote: false };
 }
 
 export async function uploadPublicAdMedia(
   sourceUri: string,
   filename?: string,
+  knownSize?: number | null,
 ): Promise<{ url: string; error?: string }> {
+  const prepared = await prepareTempUploadFile(sourceUri, filename, knownSize);
+  if (!prepared.ok) {
+    return { url: "", error: prepared.error };
+  }
+
   const baseUrl = getControlApiBaseUrl();
   try {
-    const info = await FileSystem.getInfoAsync(sourceUri);
-    if (info.exists && typeof info.size === "number" && info.size > 8 * 1024 * 1024) {
-      return { url: "", error: "حجم الملف يجب أن يكون أقل من 8 ميجابايت." };
-    }
-    const dataBase64 = await FileSystem.readAsStringAsync(sourceUri, {
-      encoding: FileSystem.EncodingType.Base64,
-    });
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30000);
-    const res = await fetch(`${baseUrl}/api/ads/upload-media`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        filename: filename || sourceUri.split("/").pop() || "banner.jpg",
-        dataBase64,
-      }),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    const data = (await res.json()) as { ok?: boolean; url?: string; error?: string };
-    if (res.ok && data.url) {
+    const safeName = encodeURIComponent(filename || `banner${guessMediaExt(filename, sourceUri)}`);
+    const result = await FileSystem.uploadAsync(
+      `${baseUrl}/api/ads/upload-binary?filename=${safeName}`,
+      prepared.uri,
+      {
+        httpMethod: "POST",
+        uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
+        headers: {
+          "Content-Type": "application/octet-stream",
+        },
+      },
+    );
+    const data = safeParseJson<{ ok?: boolean; url?: string; error?: string }>(result.body);
+    if (result.status >= 200 && result.status < 300 && data?.url) {
       return { url: data.url };
     }
-    return { url: "", error: data.error || "تعذّر رفع الملف إلى السيرفر." };
+    return { url: "", error: data?.error || "تعذّر رفع الملف إلى السيرفر. تأكد أن حجمه أقل من 8 ميجابايت." };
   } catch {
     return { url: "", error: "تعذّر الاتصال بالسيرفر لرفع الملف. تأكد من الإنترنت وحاول مجددًا." };
+  } finally {
+    if (prepared.cleanup) {
+      await FileSystem.deleteAsync(prepared.uri, { idempotent: true }).catch(() => undefined);
+    }
   }
 }
 
