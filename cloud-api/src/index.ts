@@ -6,6 +6,10 @@ import {
   normalizeAppControlConfig,
   type AppControlConfig,
 } from "../../shared/app-control";
+import {
+  checkContentSafety,
+  INAPPROPRIATE_CONTENT_MESSAGE,
+} from "../../shared/content-safety";
 import { ADMIN_WEB_HTML } from "./admin-html";
 
 const PROJECT_ID = process.env.GOOGLE_CLOUD_PROJECT || process.env.GCP_PROJECT || "bamboo-bonito-d6t0w";
@@ -283,13 +287,20 @@ async function readJsonBody(req: http.IncomingMessage, maxBytes = 15 * 1024 * 10
 
 type FastInspectResult = {
   ok: boolean;
+  blocked?: boolean;
+  blockReason?: string;
   title?: string;
+  description?: string;
   duration?: number | null;
   thumbnail?: string;
   uploader?: string;
   platform?: string;
   resolvedUrl: string;
   heights?: number[];
+  isFamilyFriendly?: boolean | null;
+  possiblySensitive?: boolean | null;
+  ageRestricted?: boolean | null;
+  rating?: string;
 };
 
 const INSPECT_CACHE_MS = 10 * 60 * 1000;
@@ -361,8 +372,8 @@ function extractMetaContent(html: string, keys: string[]): string {
   for (const key of keys) {
     const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const patterns = [
-      new RegExp(`<meta[^>]+(?:property|name)=["']${escaped}["'][^>]+content=["']([^"']+)["']`, "i"),
-      new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${escaped}["']`, "i"),
+      new RegExp(`<meta[^>]+(?:property|name|itemprop)=["']${escaped}["'][^>]+content=["']([^"']+)["']`, "i"),
+      new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name|itemprop)=["']${escaped}["']`, "i"),
     ];
     for (const re of patterns) {
       const m = html.match(re);
@@ -435,6 +446,7 @@ async function inspectViaTikWm(url: string): Promise<FastInspectResult | null> {
       cover?: string;
       origin_cover?: string;
       hdplay?: string;
+      nsfw?: boolean;
       author?: { nickname?: string; unique_id?: string };
     };
   };
@@ -449,6 +461,7 @@ async function inspectViaTikWm(url: string): Promise<FastInspectResult | null> {
     platform: "TikTok",
     resolvedUrl: url,
     heights: d.hdplay ? [1080, 720, 480] : [720, 480, 360],
+    ageRestricted: d.nsfw === true ? true : null,
   };
 }
 
@@ -465,6 +478,7 @@ async function inspectViaFxTwitter(url: string): Promise<FastInspectResult | nul
   const json = (await res.json()) as {
     tweet?: {
       text?: string;
+      possibly_sensitive?: boolean;
       author?: { name?: string; screen_name?: string };
       media?: {
         videos?: Array<{ thumbnail_url?: string; duration?: number; height?: number }>;
@@ -485,6 +499,7 @@ async function inspectViaFxTwitter(url: string): Promise<FastInspectResult | nul
     platform: "X",
     resolvedUrl: url,
     heights: height,
+    possiblySensitive: tweet.possibly_sensitive === true ? true : null,
   };
 }
 
@@ -536,25 +551,40 @@ async function inspectViaOpenGraph(url: string): Promise<FastInspectResult | nul
   const ogTitle = extractMetaContent(html, ["og:title", "twitter:title"]);
   const titleTagMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
   const title = ogTitle || (titleTagMatch?.[1] ? decodeHtmlEntities(titleTagMatch[1]) : "");
+  const description = extractMetaContent(html, ["og:description", "description", "twitter:description"]);
   const thumbnail = extractMetaContent(html, ["og:image", "og:image:secure_url", "twitter:image"]);
   const durationRaw = extractMetaContent(html, ["og:video:duration", "video:duration"]);
   const durationNum = durationRaw ? Number.parseInt(durationRaw, 10) : NaN;
   const uploader = extractMetaContent(html, ["og:site_name", "author"]);
+  const rating = extractMetaContent(html, ["rating"]);
+  const familyFriendlyRaw = extractMetaContent(html, ["isFamilyFriendly"]).toLowerCase();
+  const ageRestrictRaw = extractMetaContent(html, ["og:restrictions:age", "ya:ovs:adult"]).toLowerCase();
+
+  const isFamilyFriendly =
+    familyFriendlyRaw === "false" ? false : familyFriendlyRaw === "true" ? true : null;
+  const ageRestricted =
+    ageRestrictRaw === "true" || ageRestrictRaw.includes("18") || ageRestrictRaw.includes("21") ? true : null;
 
   const cleanTitle =
     title && !/^(facebook|instagram|log in|login|sign in)$/i.test(title.trim()) ? title.trim() : "";
 
-  if (!cleanTitle && !thumbnail && finalUrl === url) return null;
+  if (!cleanTitle && !thumbnail && finalUrl === url && isFamilyFriendly !== false && !ageRestricted && !rating) {
+    return null;
+  }
 
   return {
     ok: true,
     title: cleanTitle || undefined,
+    description: description || undefined,
     thumbnail: thumbnail || "",
     duration: Number.isFinite(durationNum) && durationNum > 0 ? durationNum : null,
     uploader: uploader || "",
     platform: classifyPlatformName(finalUrl),
     resolvedUrl: finalUrl,
     heights: [],
+    isFamilyFriendly,
+    ageRestricted,
+    rating: rating || undefined,
   };
 }
 
@@ -566,6 +596,18 @@ async function fastInspectSocialUrl(rawUrl: string): Promise<FastInspectResult> 
   } catch {
     return { ok: false, resolvedUrl: rawUrl };
   }
+
+  // Screen explicit adult domains & keywords immediately before host allowlist check
+  const rawSafety = checkContentSafety({ url: rawUrl });
+  if (rawSafety.blocked) {
+    return {
+      ok: false,
+      blocked: true,
+      blockReason: rawSafety.reason || INAPPROPRIATE_CONTENT_MESSAGE,
+      resolvedUrl: rawUrl,
+    };
+  }
+
   if (parsed.protocol !== "https:" || !isAllowedSocialHost(parsed.hostname)) {
     return { ok: false, resolvedUrl: rawUrl };
   }
@@ -591,6 +633,31 @@ async function fastInspectSocialUrl(rawUrl: string): Promise<FastInspectResult> 
     }
   } catch {
     result = null;
+  }
+
+  if (result) {
+    const safety = checkContentSafety({
+      url: rawUrl,
+      resolvedUrl: result.resolvedUrl,
+      title: result.title,
+      description: result.description,
+      uploader: result.uploader,
+      isFamilyFriendly: result.isFamilyFriendly,
+      possiblySensitive: result.possiblySensitive,
+      ageRestricted: result.ageRestricted,
+      rating: result.rating,
+    });
+    if (safety.blocked) {
+      const blockedResult: FastInspectResult = {
+        ok: false,
+        blocked: true,
+        blockReason: safety.reason || INAPPROPRIATE_CONTENT_MESSAGE,
+        platform: result.platform || platform,
+        resolvedUrl: result.resolvedUrl || rawUrl,
+      };
+      inspectCache.set(rawUrl, { expiresAt: Date.now() + INSPECT_CACHE_MS, data: blockedResult });
+      return blockedResult;
+    }
   }
 
   const finalResult: FastInspectResult = result ?? {

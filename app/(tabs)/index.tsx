@@ -49,6 +49,7 @@ import {
 } from "@/lib/video-downloader";
 import type { ConnectedPlatformsMap, SocialAuthPlatform } from "@/modules/ytdlp-downloader";
 import type { AppControlConfig, SupportedPlatformKey } from "@/shared/app-control";
+import { checkContentSafety, isContentSafetyBlockedError } from "@/shared/content-safety";
 
 const C = {
   ink: "#152F35",
@@ -124,6 +125,7 @@ export default function HomeScreen() {
   const [pinError, setPinError] = useState("");
   const [verifyingPin, setVerifyingPin] = useState(false);
   const [otaReady, setOtaReady] = useState(false);
+  const [blockedContent, setBlockedContent] = useState(false);
 
   const lastHandledExternalUrl = useRef("");
   const operationLock = useRef(false);
@@ -283,8 +285,20 @@ export default function HomeScreen() {
       return;
     }
 
+    const safetyCheck = checkContentSafety({ url: extracted });
+    if (safetyCheck.blocked) {
+      setUrl(extracted);
+      setInspected(null);
+      setDirectFile(null);
+      setBlockedContent(true);
+      setErrorText(safetyCheck.reason || "تم حظر هذا الفيديو: الفيديو غير مناسب وخادش للحياء أو غير ملائم للأطفال، ولا يُسمح بفحصه أو تحميله.");
+      setStatusText("");
+      return;
+    }
+
     const platform = classifyVideoUrl(extracted);
     if (!platform) {
+      setBlockedContent(false);
       setErrorText("أدخل رابط HTTPS صالحًا من YouTube أو TikTok أو Instagram أو Facebook أو X أو أي منصة فيديو.");
       setStatusText("");
       return;
@@ -294,6 +308,7 @@ export default function HomeScreen() {
       (platform === "YouTube" || platform === "TikTok" || platform === "Instagram" || platform === "Facebook" || platform === "X") &&
       controlConfig.enabledPlatforms[platform] === false
     ) {
+      setBlockedContent(false);
       setErrorText(`تم إيقاف التحميل من ${platform} مؤقتًا بواسطة إدارة التطبيق.`);
       setStatusText("");
       return;
@@ -301,6 +316,7 @@ export default function HomeScreen() {
 
     setUrl(extracted);
     setErrorText("");
+    setBlockedContent(false);
     setInspected(null);
     setDirectFile(null);
 
@@ -320,7 +336,7 @@ export default function HomeScreen() {
     operationLock.current = true;
     setBusy(true);
     setInspecting(true);
-    setStatusText(`يجري تجهيز رابط ${platform} بسرعة…`);
+    setStatusText(`يجري تجهيز رابط ${platform} بسرعة وفحص ملاءمته…`);
 
     try {
       const video = await inspectSocialVideoFast(extracted);
@@ -338,6 +354,11 @@ export default function HomeScreen() {
       operationLock.current = false;
       setBusy(false);
       setInspecting(false);
+      if (isContentSafetyBlockedError(error)) {
+        setInspected(null);
+        setDirectFile(null);
+        setBlockedContent(true);
+      }
       setErrorText(error instanceof Error ? error.message : "تعذّر فحص الرابط. تأكد أن الفيديو عام ثم حاول مجددًا.");
       setStatusText("");
     }
@@ -350,12 +371,18 @@ export default function HomeScreen() {
     setBusy(true);
     setInspecting(true);
     setErrorText("");
+    setBlockedContent(false);
     setStatusText("يجري فحص جميع الجودات الدقيقة من المحرك المحلي…");
     try {
       const detailed = await inspectSocialVideo(targetUrl);
       setInspected(detailed);
       setStatusText("تم تحديث جميع الجودات المتاحة للفيديو!");
     } catch (error) {
+      if (isContentSafetyBlockedError(error)) {
+        setInspected(null);
+        setDirectFile(null);
+        setBlockedContent(true);
+      }
       setErrorText(error instanceof Error ? error.message : "تعذّر فحص الجودات الدقيقة.");
       setStatusText("");
     } finally {
@@ -806,10 +833,14 @@ export default function HomeScreen() {
             {!!errorText && (
               <View style={s.errorBox}>
                 <View style={s.errorRow}>
-                  <MaterialCommunityIcons name="alert-circle-outline" size={18} color={C.danger} />
+                  <MaterialCommunityIcons
+                    name={blockedContent ? "shield-alert-outline" : "alert-circle-outline"}
+                    size={blockedContent ? 20 : 18}
+                    color={C.danger}
+                  />
                   <Text style={s.errorText}>{errorText}</Text>
                 </View>
-                {Platform.OS === "android" && platformToAuthKey(inspected?.platform ?? detectedPlatform) && (
+                {!blockedContent && Platform.OS === "android" && platformToAuthKey(inspected?.platform ?? detectedPlatform) && (
                   <Pressable
                     disabled={busy}
                     onPress={() => {

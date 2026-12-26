@@ -1,4 +1,9 @@
 import { YtdlpDownloader, type NativeDownloadResult, type NativeUpdateResult } from "../modules/ytdlp-downloader";
+import {
+  checkContentSafety,
+  ContentSafetyBlockedError,
+  INAPPROPRIATE_CONTENT_MESSAGE,
+} from "../shared/content-safety";
 import { classifyVideoUrl, type VideoPlatform } from "./share-url";
 
 const LIVE_CONTROL_API_BASE_URL =
@@ -25,20 +30,20 @@ export type InspectedVideo = {
 
 const INSPECT_CACHE_TTL_MS = 15 * 60 * 1000;
 const INSPECT_CACHE_MAX = 60;
-const inspectCache = new Map<string, { expiresAt: number; video: InspectedVideo }>();
+const inspectCache = new Map<string, { expiresAt: number; video?: InspectedVideo; blocked?: boolean; reason?: string }>();
 
 export function clearInspectCache(): void {
   inspectCache.clear();
 }
 
-function getCachedInspection(key: string): InspectedVideo | null {
+function getCachedInspection(key: string): { video?: InspectedVideo; blocked?: boolean; reason?: string } | null {
   const entry = inspectCache.get(key);
   if (!entry) return null;
   if (entry.expiresAt <= Date.now()) {
     inspectCache.delete(key);
     return null;
   }
-  return entry.video;
+  return entry;
 }
 
 function setCachedInspection(key: string, video: InspectedVideo): void {
@@ -47,6 +52,14 @@ function setCachedInspection(key: string, video: InspectedVideo): void {
     if (oldest) inspectCache.delete(oldest);
   }
   inspectCache.set(key, { expiresAt: Date.now() + INSPECT_CACHE_TTL_MS, video });
+}
+
+function setCachedBlocked(key: string, reason = INAPPROPRIATE_CONTENT_MESSAGE): void {
+  if (inspectCache.size >= INSPECT_CACHE_MAX) {
+    const oldest = inspectCache.keys().next().value;
+    if (oldest) inspectCache.delete(oldest);
+  }
+  inspectCache.set(key, { expiresAt: Date.now() + INSPECT_CACHE_TTL_MS, blocked: true, reason });
 }
 
 const STANDARD_HEIGHTS = [2160, 1440, 1080, 720, 480, 360] as const;
@@ -110,6 +123,16 @@ export function isOnDeviceDownloaderAvailable(): boolean {
   return YtdlpDownloader !== null && YtdlpDownloader !== undefined;
 }
 
+type FastPreviewPayload = Partial<InspectedVideo> & {
+  heights?: number[];
+  description?: string;
+  blocked?: boolean;
+  blockReason?: string;
+  possiblySensitive?: boolean | null;
+  ageRestricted?: boolean | null;
+  isFamilyFriendly?: boolean | null;
+};
+
 async function fetchJsonWithTimeout<T>(url: string, timeoutMs: number): Promise<T | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -130,7 +153,7 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs: number): Promise<
 async function fetchFastPreviewDirect(
   url: string,
   platform: VideoPlatform,
-): Promise<Partial<InspectedVideo> & { heights?: number[] } | null> {
+): Promise<FastPreviewPayload | null> {
   if (platform === "YouTube") {
     const data = await fetchJsonWithTimeout<{
       title?: string;
@@ -156,6 +179,7 @@ async function fetchFastPreviewDirect(
         cover?: string;
         origin_cover?: string;
         hdplay?: string;
+        nsfw?: boolean;
         author?: { nickname?: string; unique_id?: string };
       };
     }>(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`, 3500);
@@ -169,6 +193,7 @@ async function fetchFastPreviewDirect(
       platform: "TikTok",
       resolvedUrl: url,
       heights: d.hdplay ? [1080, 720, 480] : [720, 480, 360],
+      ageRestricted: d.nsfw === true ? true : null,
     };
   }
 
@@ -181,6 +206,7 @@ async function fetchFastPreviewDirect(
       const json = await fetchJsonWithTimeout<{
         tweet?: {
           text?: string;
+          possibly_sensitive?: boolean;
           author?: { name?: string; screen_name?: string };
           media?: {
             videos?: Array<{ thumbnail_url?: string; duration?: number; height?: number }>;
@@ -199,6 +225,7 @@ async function fetchFastPreviewDirect(
         platform: "X",
         resolvedUrl: url,
         heights: typeof video?.height === "number" && video.height > 0 ? [video.height] : [],
+        possiblySensitive: tweet.possibly_sensitive === true ? true : null,
       };
     } catch {
       return null;
@@ -208,28 +235,44 @@ async function fetchFastPreviewDirect(
   return null;
 }
 
-async function fetchFastPreviewViaCloud(
-  url: string,
-): Promise<Partial<InspectedVideo> & { heights?: number[] } | null> {
+async function fetchFastPreviewViaCloud(url: string): Promise<FastPreviewPayload | null> {
   const apiUrl = `${LIVE_CONTROL_API_BASE_URL}/api/inspect?url=${encodeURIComponent(url)}`;
   const data = await fetchJsonWithTimeout<{
     ok?: boolean;
+    blocked?: boolean;
+    blockReason?: string;
     title?: string;
+    description?: string;
     duration?: number | null;
     thumbnail?: string;
     uploader?: string;
     platform?: string;
     resolvedUrl?: string;
     heights?: number[];
+    possiblySensitive?: boolean | null;
+    ageRestricted?: boolean | null;
+    isFamilyFriendly?: boolean | null;
   }>(apiUrl, 4500);
-  if (!data?.ok) return null;
+  if (!data) return null;
+  if (data.blocked) {
+    return {
+      blocked: true,
+      blockReason: data.blockReason || INAPPROPRIATE_CONTENT_MESSAGE,
+      resolvedUrl: data.resolvedUrl || url,
+    };
+  }
+  if (!data.ok) return null;
   return {
     title: data.title,
+    description: data.description,
     duration: typeof data.duration === "number" && data.duration > 0 ? data.duration : null,
     thumbnail: data.thumbnail || "",
     uploader: data.uploader || "",
     resolvedUrl: data.resolvedUrl || url,
     heights: Array.isArray(data.heights) ? data.heights : [],
+    possiblySensitive: data.possiblySensitive ?? null,
+    ageRestricted: data.ageRestricted ?? null,
+    isFamilyFriendly: data.isFamilyFriendly ?? null,
   };
 }
 
@@ -262,9 +305,9 @@ function firstNonNull<T>(promises: Array<Promise<T | null>>): Promise<T | null> 
 
 /**
  * Ultra-fast preview inspection (< 1s typical) that races direct platform
- * oEmbed/JSON APIs against Google Cloud Run `/api/inspect` and never stalls
- * on Python/yt-dlp cold start. Returns a ready-to-download card with all
- * standard qualities even if metadata scraping is blocked.
+ * oEmbed/JSON APIs against Google Cloud Run `/api/inspect`, screens URL and
+ * metadata for sexually explicit / nudity / child-unsafe content, and never
+ * stalls on Python/yt-dlp cold start.
  */
 export async function inspectSocialVideoFast(rawUrl: string): Promise<InspectedVideo> {
   const url = rawUrl.trim();
@@ -273,10 +316,20 @@ export async function inspectSocialVideoFast(rawUrl: string): Promise<InspectedV
     throw new Error("أدخل رابط HTTPS صالحًا من منصة فيديو.");
   }
 
-  const cached = getCachedInspection(url);
-  if (cached) return cached;
+  // 0ms safety check on the raw URL & adult domains before any network request
+  const urlSafety = checkContentSafety({ url });
+  if (urlSafety.blocked) {
+    setCachedBlocked(url, urlSafety.reason);
+    throw new ContentSafetyBlockedError(urlSafety.reason, urlSafety.category);
+  }
 
-  const racers: Array<Promise<Partial<InspectedVideo> & { heights?: number[] } | null>> = [
+  const cached = getCachedInspection(url);
+  if (cached?.blocked) {
+    throw new ContentSafetyBlockedError(cached.reason || INAPPROPRIATE_CONTENT_MESSAGE);
+  }
+  if (cached?.video) return cached.video;
+
+  const racers: Array<Promise<FastPreviewPayload | null>> = [
     fetchFastPreviewViaCloud(url),
   ];
   if (initialPlatform === "YouTube" || initialPlatform === "TikTok" || initialPlatform === "X") {
@@ -284,7 +337,29 @@ export async function inspectSocialVideoFast(rawUrl: string): Promise<InspectedV
   }
 
   const fast = await firstNonNull(racers);
+  if (fast?.blocked) {
+    const reason = fast.blockReason || INAPPROPRIATE_CONTENT_MESSAGE;
+    setCachedBlocked(url, reason);
+    throw new ContentSafetyBlockedError(reason, "age_restricted");
+  }
+
   const resolvedUrl = fast?.resolvedUrl || url;
+  const safety = checkContentSafety({
+    url,
+    resolvedUrl,
+    title: fast?.title,
+    description: fast?.description,
+    uploader: fast?.uploader,
+    isFamilyFriendly: fast?.isFamilyFriendly,
+    possiblySensitive: fast?.possiblySensitive,
+    ageRestricted: fast?.ageRestricted,
+  });
+  if (safety.blocked) {
+    setCachedBlocked(url, safety.reason);
+    if (resolvedUrl !== url) setCachedBlocked(resolvedUrl, safety.reason);
+    throw new ContentSafetyBlockedError(safety.reason, safety.category);
+  }
+
   const resolvedPlatform = classifyVideoUrl(resolvedUrl) ?? initialPlatform;
 
   const video: InspectedVideo = {
@@ -315,8 +390,25 @@ export async function inspectSocialVideo(rawUrl: string): Promise<InspectedVideo
     throw new Error("أدخل رابط HTTPS صالحًا من منصة فيديو.");
   }
 
+  const urlSafety = checkContentSafety({ url });
+  if (urlSafety.blocked) {
+    setCachedBlocked(url, urlSafety.reason);
+    throw new ContentSafetyBlockedError(urlSafety.reason, urlSafety.category);
+  }
+
   const result = await YtdlpDownloader.inspectVideo(url);
   const resolvedPlatform = classifyVideoUrl(result.resolvedUrl) ?? initialPlatform;
+  const safety = checkContentSafety({
+    url,
+    resolvedUrl: result.resolvedUrl,
+    title: result.title,
+    uploader: result.uploader,
+  });
+  if (safety.blocked) {
+    setCachedBlocked(url, safety.reason);
+    if (result.resolvedUrl && result.resolvedUrl !== url) setCachedBlocked(result.resolvedUrl, safety.reason);
+    throw new ContentSafetyBlockedError(safety.reason, safety.category);
+  }
 
   const video: InspectedVideo = {
     title: sanitizeTitle(result.title || "فيديو"),
