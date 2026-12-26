@@ -149,17 +149,29 @@ export default function HomeScreen() {
     }).catch(() => undefined);
 
     let lastOtaCheckAt = 0;
+    const OTA_AUTO_RELOAD_KEY = "awadload.ota-auto-reload-at.v1";
     const checkOtaSilently = () => {
       if (Platform.OS === "web" || __DEV__) return;
       const now = Date.now();
       if (now - lastOtaCheckAt < 30_000) return;
       lastOtaCheckAt = now;
-      void stageAvailableUpdateSilently(Updates).then((outcome) => {
-        if (outcome === "ready") setOtaReady(true);
+      void stageAvailableUpdateSilently(Updates).then(async (outcome) => {
+        if (outcome !== "ready") return;
+        setOtaReady(true);
+        if (operationLock.current) return;
+        try {
+          const prevRaw = await AsyncStorage.getItem(OTA_AUTO_RELOAD_KEY);
+          const prevAt = Number(prevRaw || "0");
+          if (prevAt > 0 && Date.now() - prevAt < 90_000) return;
+          await AsyncStorage.setItem(OTA_AUTO_RELOAD_KEY, String(Date.now()));
+          await Updates.reloadAsync();
+        } catch {
+          // Keep top update banner visible for manual tap if auto-reload fails
+        }
       });
     };
 
-    const otaTimer = setTimeout(checkOtaSilently, 2500);
+    const otaTimer = setTimeout(checkOtaSilently, 800);
     const adPollTimer = setInterval(() => {
       if (AppState.currentState === "active") {
         void fetchRemoteAppControlConfig();
@@ -671,6 +683,17 @@ export default function HomeScreen() {
           </View>
         </View>
 
+        {/* Top OTA Update Banner (Always visible without scrolling) */}
+        {otaReady && (
+          <Pressable
+            onPress={() => void Updates.reloadAsync().catch(() => undefined)}
+            style={({ pressed }) => [s.otaPill, pressed && s.pressed]}
+          >
+            <MaterialCommunityIcons name="autorenew" size={16} color={C.greenDark} />
+            <Text style={s.otaPillText}>يتوفر تحديث جديد جاهز — اضغط هنا لتفعيله الآن</Text>
+          </Pressable>
+        )}
+
         {/* Top Announcement Strip (Controlled from Admin Panel) */}
         {controlConfig.noticeEnabled && !!controlConfig.noticeText && (
           <View style={s.noticeBanner}>
@@ -1061,16 +1084,6 @@ export default function HomeScreen() {
               />
             )}
           </>
-        )}
-
-        {otaReady && (
-          <Pressable
-            onPress={() => void Updates.reloadAsync().catch(() => undefined)}
-            style={({ pressed }) => [s.otaPill, pressed && s.pressed]}
-          >
-            <MaterialCommunityIcons name="autorenew" size={15} color={C.greenDark} />
-            <Text style={s.otaPillText}>يتوفر تحديث جديد جاهز — اضغط لتفعيله الآن (أو سيتفعل تلقائيًا عند الفتح القادم)</Text>
-          </Pressable>
         )}
 
         <Text style={s.footer}>

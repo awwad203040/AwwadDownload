@@ -302,9 +302,26 @@ function formatMb(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1);
 }
 
-function guessMediaExt(filename?: string, uri?: string): string {
+function guessMediaExt(filename?: string, uri?: string, mimeType?: string | null): string {
+  const mime = (mimeType || "").toLowerCase();
+  if (mime.includes("mp4")) return ".mp4";
+  if (mime.includes("webm")) return ".webm";
+  if (mime.includes("quicktime")) return ".mov";
+  if (mime.includes("png")) return ".png";
+  if (mime.includes("webp")) return ".webp";
+  if (mime.includes("gif")) return ".gif";
+  if (mime.includes("jpeg") || mime.includes("jpg")) return ".jpg";
+  if (mime.startsWith("video/")) return ".mp4";
   const match = (filename || uri || "").match(/\.(png|jpg|jpeg|webp|gif|mp4|mov|m4v|webm)$/i);
   return match ? match[0].toLowerCase() : ".jpg";
+}
+
+function safeFilenameWithExt(filename: string | undefined, ext: string): string {
+  const base = (filename || "media").trim();
+  if (/\.(png|jpg|jpeg|webp|gif|mp4|mov|m4v|webm)$/i.test(base)) {
+    return base;
+  }
+  return `${base}${ext}`;
 }
 
 function safeParseJson<T>(raw: string): T | null {
@@ -319,7 +336,9 @@ async function prepareTempUploadFile(
   sourceUri: string,
   filename?: string,
   knownSize?: number | null,
-): Promise<{ ok: true; uri: string; cleanup: boolean } | { ok: false; error: string }> {
+  mimeType?: string | null,
+): Promise<{ ok: true; uri: string; cleanup: boolean; ext: string } | { ok: false; error: string }> {
+  const ext = guessMediaExt(filename, sourceUri, mimeType);
   if (typeof knownSize === "number" && knownSize > MAX_AD_MEDIA_BYTES) {
     return {
       ok: false,
@@ -334,7 +353,6 @@ async function prepareTempUploadFile(
   let uploadUri = sourceUri;
   let cleanup = false;
   if (sourceUri.startsWith("content://") && FileSystem.cacheDirectory) {
-    const ext = guessMediaExt(filename, sourceUri);
     const tempDest = `${FileSystem.cacheDirectory}ad-up-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}${ext}`;
     try {
       await FileSystem.copyAsync({ from: sourceUri, to: tempDest });
@@ -366,15 +384,16 @@ async function prepareTempUploadFile(
     }
   }
 
-  return { ok: true, uri: uploadUri, cleanup };
+  return { ok: true, uri: uploadUri, cleanup, ext };
 }
 
 export async function uploadAdMediaFile(
   sourceUri: string,
   filename?: string,
   knownSize?: number | null,
+  mimeType?: string | null,
 ): Promise<{ url: string; uploadedRemote: boolean; error?: string }> {
-  const prepared = await prepareTempUploadFile(sourceUri, filename, knownSize);
+  const prepared = await prepareTempUploadFile(sourceUri, filename, knownSize, mimeType);
   if (!prepared.ok) {
     return { url: "", uploadedRemote: false, error: prepared.error };
   }
@@ -384,8 +403,7 @@ export async function uploadAdMediaFile(
   if (baseDir) {
     const mediaDir = `${baseDir}ad-media/`;
     await FileSystem.makeDirectoryAsync(mediaDir, { intermediates: true }).catch(() => undefined);
-    const ext = guessMediaExt(filename, sourceUri);
-    const dest = `${mediaDir}ad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}${ext}`;
+    const dest = `${mediaDir}ad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}${prepared.ext}`;
     try {
       await FileSystem.copyAsync({ from: prepared.uri, to: dest });
       localUri = dest;
@@ -398,7 +416,7 @@ export async function uploadAdMediaFile(
   try {
     const token = await AsyncStorage.getItem(ADMIN_TOKEN_STORAGE_KEY).catch(() => null);
     const pin = await getStoredAdminPin();
-    const safeName = encodeURIComponent(filename || `banner${guessMediaExt(filename, sourceUri)}`);
+    const safeName = encodeURIComponent(safeFilenameWithExt(filename, prepared.ext));
     const result = await FileSystem.uploadAsync(
       `${baseUrl}/api/admin/upload-binary?filename=${safeName}`,
       prepared.uri,
@@ -430,15 +448,16 @@ export async function uploadPublicAdMedia(
   sourceUri: string,
   filename?: string,
   knownSize?: number | null,
+  mimeType?: string | null,
 ): Promise<{ url: string; error?: string }> {
-  const prepared = await prepareTempUploadFile(sourceUri, filename, knownSize);
+  const prepared = await prepareTempUploadFile(sourceUri, filename, knownSize, mimeType);
   if (!prepared.ok) {
     return { url: "", error: prepared.error };
   }
 
   const baseUrl = getControlApiBaseUrl();
   try {
-    const safeName = encodeURIComponent(filename || `banner${guessMediaExt(filename, sourceUri)}`);
+    const safeName = encodeURIComponent(safeFilenameWithExt(filename, prepared.ext));
     const result = await FileSystem.uploadAsync(
       `${baseUrl}/api/ads/upload-binary?filename=${safeName}`,
       prepared.uri,

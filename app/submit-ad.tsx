@@ -96,7 +96,7 @@ export default function SubmitAdScreen() {
       let lastError = "";
       for (const asset of res.assets.slice(0, adType === "banner" ? 4 : 1)) {
         if (!asset?.uri) continue;
-        const up = await uploadPublicAdMedia(asset.uri, asset.name, asset.size);
+        const up = await uploadPublicAdMedia(asset.uri, asset.name, asset.size, asset.mimeType);
         if (up.url) uploadedUrls.push(up.url);
         else if (up.error) lastError = up.error;
       }
@@ -138,7 +138,7 @@ export default function SubmitAdScreen() {
       }
       setUploading(true);
       setUploadNote("جارٍ رفع الفيديو الإعلاني…");
-      const up = await uploadPublicAdMedia(asset.uri, asset.name, asset.size);
+      const up = await uploadPublicAdMedia(asset.uri, asset.name, asset.size, asset.mimeType);
       if (up.url) {
         setFlashMediaUrl(up.url);
         setUploadNote("تم رفع الفيديو الإعلاني بنجاح ✓");
@@ -438,6 +438,17 @@ export default function SubmitAdScreen() {
                   textAlign="left"
                 />
                 {!!uploadNote && <Text style={s.uploadNote}>{uploadNote}</Text>}
+                {!!flashMediaUrl && (
+                  <Pressable
+                    onPress={() => {
+                      setFlashMediaUrl("");
+                      setUploadNote("");
+                    }}
+                    style={{ alignSelf: "flex-end", paddingVertical: 4, paddingHorizontal: 8 }}
+                  >
+                    <Text style={{ color: C.danger, fontSize: 11.5, fontWeight: "700" }}>إزالة الفيديو المرفق</Text>
+                  </Pressable>
+                )}
               </View>
             )}
 

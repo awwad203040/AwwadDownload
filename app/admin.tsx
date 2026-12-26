@@ -355,7 +355,7 @@ export default function AdminPanelScreen() {
       let lastError = "";
       for (const asset of res.assets.slice(0, 6)) {
         if (!asset?.uri) continue;
-        const uploaded = await uploadAdMediaFile(asset.uri, asset.name, asset.size);
+        const uploaded = await uploadAdMediaFile(asset.uri, asset.name, asset.size, asset.mimeType);
         if (uploaded.url) stored.push(uploaded.url);
         else if (uploaded.error) lastError = uploaded.error;
         if (uploaded.uploadedRemote) remoteCount += 1;
@@ -397,7 +397,7 @@ export default function AdminPanelScreen() {
       }
       setUploadingMedia(true);
       setMediaUploadNote("جارٍ رفع الفيديو…");
-      const uploaded = await uploadAdMediaFile(asset.uri, asset.name, asset.size);
+      const uploaded = await uploadAdMediaFile(asset.uri, asset.name, asset.size, asset.mimeType);
       if (uploaded.url) {
         setAdFlashMediaUrl(uploaded.url);
         setMediaUploadNote(
