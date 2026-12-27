@@ -3,11 +3,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Stack, type ErrorBoundaryProps } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { ShareIntentProvider } from "expo-share-intent";
+import * as Updates from "expo-updates";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "react-native-reanimated";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import "@/lib/_core/nativewind-pressable";
+import { isAdminEdition } from "@/lib/app-edition";
 import { ThemeProvider } from "@/lib/theme-provider";
 import {
   SafeAreaFrameContext,
@@ -28,6 +30,8 @@ export const unstable_settings = {
 };
 
 export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
+  const [recovering, setRecovering] = useState(false);
+
   useEffect(() => {
     const msg = String(error?.message || "Unknown error").slice(0, 300);
     void fetch("https://awwad-download-api-546679920648.europe-west2.run.app/api/client-log", {
@@ -36,6 +40,28 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
       body: JSON.stringify({ tag: "error-boundary", step: "render", msg }),
     }).catch(() => undefined);
   }, [error]);
+
+  const handleRetryOrUpdate = async () => {
+    if (recovering) return;
+    setRecovering(true);
+    try {
+      if (Platform.OS !== "web" && Updates.isEnabled) {
+        const check = await Updates.checkForUpdateAsync();
+        if (check.isAvailable) {
+          const fetched = await Updates.fetchUpdateAsync();
+          if (fetched.isNew) {
+            await Updates.reloadAsync();
+            return;
+          }
+        }
+      }
+    } catch {
+      // Fall back to standard boundary retry if offline
+    } finally {
+      setRecovering(false);
+    }
+    retry();
+  };
 
   return (
     <View style={{ flex: 1, backgroundColor: "#0f172a", justifyContent: "center", padding: 24 }}>
@@ -46,10 +72,13 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
         <Text style={{ color: "#fca5a5", fontSize: 13 }}>{error?.message || "Unknown error"}</Text>
       </ScrollView>
       <Pressable
-        onPress={retry}
-        style={{ backgroundColor: "#2563eb", borderRadius: 12, paddingVertical: 14, alignItems: "center" }}
+        onPress={() => void handleRetryOrUpdate()}
+        disabled={recovering}
+        style={{ backgroundColor: "#2563eb", borderRadius: 12, paddingVertical: 14, alignItems: "center", opacity: recovering ? 0.7 : 1 }}
       >
-        <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "700" }}>إعادة المحاولة</Text>
+        <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "700" }}>
+          {recovering ? "جارٍ فحص التحديث..." : "إعادة المحاولة"}
+        </Text>
       </Pressable>
     </View>
   );
@@ -107,8 +136,15 @@ export default function RootLayout() {
     };
   }, [initialInsets, initialFrame]);
 
+  const shareIntentOptions = useMemo(
+    () => ({
+      scheme: isAdminEdition() ? "awwadadmin" : "manus267488805331524",
+    }),
+    [],
+  );
+
   const content = (
-    <ShareIntentProvider>
+    <ShareIntentProvider options={shareIntentOptions}>
     <GestureHandlerRootView style={{ flex: 1 }}>
       <trpc.Provider client={trpcClient} queryClient={queryClient}>
         <QueryClientProvider client={queryClient}>

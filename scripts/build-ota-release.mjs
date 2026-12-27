@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -5,8 +6,8 @@ import path from "node:path";
 const repo = "awwad203040/AwwadDownload";
 const releaseTag = process.env.OTA_RELEASE_TAG;
 const runtimeVersion = process.env.OTA_RUNTIME_VERSION;
-const exportDir = path.resolve(process.env.OTA_EXPORT_DIR ?? "dist-ota");
-const outputDir = path.resolve(process.env.OTA_RELEASE_ASSET_DIR ?? "release-ota");
+const exportDir = path.resolve(process.cwd(), process.env.OTA_EXPORT_DIR ?? "dist-ota");
+const outputDir = path.resolve(process.cwd(), process.env.OTA_RELEASE_ASSET_DIR ?? "release-ota");
 
 if (!releaseTag || !runtimeVersion) {
   throw new Error("OTA_RELEASE_TAG and OTA_RUNTIME_VERSION are required.");
@@ -16,6 +17,16 @@ const metadata = JSON.parse(await readFile(path.join(exportDir, "metadata.json")
 const platformMetadata = metadata.fileMetadata?.android;
 if (!platformMetadata?.bundle || !Array.isArray(platformMetadata.assets)) {
   throw new Error("Expo export metadata is missing Android bundle or asset entries.");
+}
+
+const publicConfigRaw = execFileSync("pnpm", ["exec", "expo", "config", "--json", "--type", "public"], {
+  cwd: process.cwd(),
+  env: process.env,
+  encoding: "utf8",
+});
+const publicExpoConfig = JSON.parse(publicConfigRaw);
+if (!publicExpoConfig?.scheme || !publicExpoConfig?.android?.package) {
+  throw new Error("Public Expo config is missing required scheme or android.package.");
 }
 
 await rm(outputDir, { recursive: true, force: true });
@@ -87,7 +98,9 @@ const manifest = {
   launchAsset,
   assets,
   metadata: {},
-  extra: {},
+  extra: {
+    expoClient: publicExpoConfig,
+  },
 };
 
 const manifestFilename = process.env.OTA_MANIFEST_FILENAME || "expo-update-manifest.json";

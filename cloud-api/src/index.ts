@@ -58,6 +58,8 @@ type UpdateManifest = {
   runtimeVersion: string;
   launchAsset: { url: string };
   assets: Array<{ url: string }>;
+  extra?: { expoClient?: Record<string, unknown>; [key: string]: unknown };
+  [key: string]: unknown;
 };
 
 let cachedAccessToken = "";
@@ -394,7 +396,26 @@ async function fetchManifest(url: string) {
   ) {
     throw new Error("Invalid OTA manifest");
   }
-  const entry = { expiresAt: Date.now() + OTA_CACHE_MS, body, manifest };
+  let resolvedBody = body;
+  const isAdminManifest = url.includes("admin") || manifest.runtimeVersion === "c941741a13289e49be44b00e54fc6ee3ab4702cc";
+  if (!manifest.extra?.expoClient) {
+    const scheme = isAdminManifest ? "awwadadmin" : "manus267488805331524";
+    const pkg = isAdminManifest ? "space.manus.awadload.admin" : "space.manus.awadload.t267488805331524";
+    manifest.extra = {
+      ...(manifest.extra || {}),
+      expoClient: {
+        name: isAdminManifest ? "Awwad Admin" : "Awwad Download",
+        slug: "awadload",
+        version: "2.0.0",
+        scheme,
+        android: { package: pkg },
+        ios: { bundleIdentifier: pkg },
+        extra: { adminEdition: isAdminManifest },
+      },
+    };
+    resolvedBody = JSON.stringify(manifest);
+  }
+  const entry = { expiresAt: Date.now() + OTA_CACHE_MS, body: resolvedBody, manifest };
   otaCache.set(url, entry);
   return entry;
 }
