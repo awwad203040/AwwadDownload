@@ -372,5 +372,21 @@ describe("cloud-api unified security, ads approval, inbox, broadcasts, devices, 
     const assetRes = await fetch(`${baseUrl}${assetPath}`);
     expect(assetRes.status).toBe(200);
     expect(await assetRes.text()).toBe("HERMES_BUNDLE_BYTES");
+
+    // Shareable /app download landing page includes WhatsApp Open Graph preview tags and serves logo JPEG
+    const appPageRes = await fetch(`${baseUrl}/app`);
+    expect(appPageRes.status).toBe(200);
+    const appHtml = await appPageRes.text();
+    expect(appHtml).toContain('property="og:title"');
+    expect(appHtml).toContain("تنزيل عواد تحميل");
+    expect(appHtml).toContain("/app-icon.jpg");
+    expect(appHtml).toContain("/download/latest.apk");
+
+    const iconRes = await fetch(`${baseUrl}/app-icon.jpg`);
+    expect(iconRes.status).toBe(200);
+    expect(iconRes.headers.get("content-type")).toBe("image/jpeg");
+    const iconBytes = new Uint8Array(await iconRes.arrayBuffer());
+    expect(iconBytes.byteLength).toBeGreaterThan(5000);
+    expect(iconBytes.byteLength).toBeLessThan(300_000);
   });
 });

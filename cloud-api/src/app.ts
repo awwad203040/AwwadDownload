@@ -31,6 +31,7 @@ import {
   type AdminAuthEnv,
 } from "./auth";
 import { ADMIN_WEB_HTML } from "./admin-html";
+import { APP_ICON_JPG_BYTES, renderAppDownloadHtml } from "./app-download-html";
 import { SUBMIT_AD_WEB_HTML } from "./submit-ad-html";
 
 export type FirestoreFields = Record<string, { stringValue?: string; integerValue?: string }>;
@@ -987,8 +988,33 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
 
     try {
       if (pathname === "/" && method === "GET") {
-        res.writeHead(302, { Location: "/admin" });
+        res.writeHead(302, { Location: "/app" });
         res.end();
+        return;
+      }
+
+      if ((pathname === "/app" || pathname === "/app/") && (method === "GET" || method === "HEAD")) {
+        const origin = getRequestOrigin(req) || "https://awwad-download-api-546679920648.europe-west2.run.app";
+        const html = Buffer.from(renderAppDownloadHtml(origin), "utf8");
+        res.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Length": String(html.length),
+          "Cache-Control": "public, max-age=300",
+        });
+        if (method === "HEAD") res.end();
+        else res.end(html);
+        return;
+      }
+
+      if (pathname === "/app-icon.jpg" && (method === "GET" || method === "HEAD")) {
+        res.writeHead(200, {
+          "Content-Type": "image/jpeg",
+          "Content-Length": String(APP_ICON_JPG_BYTES.length),
+          "Cache-Control": "public, max-age=86400",
+          "Access-Control-Allow-Origin": "*",
+        });
+        if (method === "HEAD") res.end();
+        else res.end(APP_ICON_JPG_BYTES);
         return;
       }
 
