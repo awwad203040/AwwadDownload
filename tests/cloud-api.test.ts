@@ -388,5 +388,15 @@ describe("cloud-api unified security, ads approval, inbox, broadcasts, devices, 
     const iconBytes = new Uint8Array(await iconRes.arrayBuffer());
     expect(iconBytes.byteLength).toBeGreaterThan(5000);
     expect(iconBytes.byteLength).toBeLessThan(300_000);
+
+    // WhatsApp crawler on /download/latest.apk also receives the logo Open Graph preview
+    const waApkPreview = await fetch(`${baseUrl}/download/latest.apk`, {
+      headers: { "User-Agent": "WhatsApp/2.2649.103 W" },
+      redirect: "manual",
+    });
+    expect(waApkPreview.status).toBe(200);
+    const waApkHtml = await waApkPreview.text();
+    expect(waApkHtml).toContain('property="og:image"');
+    expect(waApkHtml).toContain("/app-icon.jpg");
   });
 });

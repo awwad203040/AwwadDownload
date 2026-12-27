@@ -1044,7 +1044,21 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
         return;
       }
 
-      if ((pathname === "/download/latest.apk" || pathname === "/download/admin.apk") && method === "GET") {
+      if ((pathname === "/download/latest.apk" || pathname === "/download/admin.apk") && (method === "GET" || method === "HEAD")) {
+        const ua = String(req.headers["user-agent"] || "");
+        if (/whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|slackbot|discordbot|linkedinbot|skypeuripreview|viber|line-poker/i.test(ua)) {
+          const origin = getRequestOrigin(req) || "https://awwad-download-api-546679920648.europe-west2.run.app";
+          const html = Buffer.from(renderAppDownloadHtml(origin), "utf8");
+          res.writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Length": String(html.length),
+            "Cache-Control": "public, max-age=300",
+            Vary: "User-Agent",
+          });
+          if (method === "HEAD") res.end();
+          else res.end(html);
+          return;
+        }
         if (cfg.githubOtaToken) {
           const releaseRes = await doFetch(`https://api.github.com/repos/${cfg.repo}/releases/latest`, {
             headers: {
