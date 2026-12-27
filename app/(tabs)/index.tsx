@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, AppState, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, AppState, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as DocumentPicker from "expo-document-picker";
@@ -13,16 +13,21 @@ import * as Updates from "expo-updates";
 import { AdBanner } from "@/components/ad-banner";
 import { ScreenContainer } from "@/components/screen-container";
 import {
+  fetchBroadcasts,
+  fetchDeviceConversation,
   fetchRemoteAppControlConfig,
   getCachedAppControlConfig,
   LIVE_CONTROL_API_BASE_URL,
   loadAppControlConfig,
   subscribeAppControlConfig,
   trackAdClick,
-  verifyAdminPin,
 } from "@/lib/app-control";
 import { currentBundleLabel, stageAvailableUpdateSilently } from "@/lib/app-update";
-import { isAdminEdition } from "@/lib/app-edition";
+import {
+  notifyForNewAdminReplies,
+  notifyForNewBroadcasts,
+  registerAnonymousDevice,
+} from "@/lib/device-identity";
 import { addDownload, loadDownloadHistory, updateDownload, type DownloadRecord } from "@/lib/download-history";
 import { classifyDirectFileUrl, downloadDirectFile, type DirectDownloadHandle, type DirectFileInfo } from "@/lib/direct-file";
 import { saveVideoToGalleryIfRequested } from "@/lib/local-gallery";
@@ -49,8 +54,14 @@ import {
   type QualityId,
 } from "@/lib/video-downloader";
 import type { ConnectedPlatformsMap, SocialAuthPlatform } from "@/modules/ytdlp-downloader";
-import type { AppControlConfig, SupportedPlatformKey } from "@/shared/app-control";
-import { checkContentSafety, isContentSafetyBlockedError } from "@/shared/content-safety";
+import type { AppControlConfig, BroadcastMessage, SupportedPlatformKey } from "@/shared/app-control";
+import {
+  BLOCKED_CONTENT_BUTTON_LABEL,
+  BLOCKED_CONTENT_CARD_TITLE,
+  checkContentSafety,
+  INAPPROPRIATE_CONTENT_MESSAGE,
+  isContentSafetyBlockedError,
+} from "@/shared/content-safety";
 
 const C = {
   ink: "#152F35",
@@ -121,10 +132,7 @@ export default function HomeScreen() {
   const [mediaPermGranted, setMediaPermGranted] = useState<boolean | null>(null);
   const [controlConfig, setControlConfig] = useState<AppControlConfig>(getCachedAppControlConfig);
 
-  const [adminModalOpen, setAdminModalOpen] = useState(false);
-  const [pinInput, setPinInput] = useState("");
-  const [pinError, setPinError] = useState("");
-  const [verifyingPin, setVerifyingPin] = useState(false);
+  const [latestBroadcast, setLatestBroadcast] = useState<BroadcastMessage | null>(null);
   const [otaDownloading, setOtaDownloading] = useState(false);
   const [otaReady, setOtaReady] = useState(false);
   const [blockedContent, setBlockedContent] = useState(false);
@@ -150,6 +158,23 @@ export default function HomeScreen() {
       if (map[AUTO_SHARE_DL_KEY] === "yes") setAutoDownloadOnShare(true);
     }).catch(() => undefined);
 
+    const syncDeviceAndNotices = () => {
+      void registerAnonymousDevice().then(async (devId) => {
+        const [bcs, conv] = await Promise.all([
+          fetchBroadcasts(),
+          fetchDeviceConversation(devId),
+        ]);
+        if (bcs.length > 0) {
+          setLatestBroadcast(bcs[0]);
+          void notifyForNewBroadcasts(bcs);
+        }
+        if (conv) {
+          void notifyForNewAdminReplies(conv.messages);
+        }
+      });
+    };
+    syncDeviceAndNotices();
+
     let lastOtaCheckAt = 0;
     let pendingOtaReload = false;
     const OTA_AUTO_RELOAD_KEY = "awadload.ota-auto-reload-at.v1";
@@ -162,7 +187,7 @@ export default function HomeScreen() {
       try {
         const prevRaw = await AsyncStorage.getItem(OTA_AUTO_RELOAD_KEY);
         const prevAt = Number(prevRaw || "0");
-        if (prevAt > 0 && Date.now() - prevAt < 60_000) return;
+        if (prevAt > 0 && Date.now() - prevAt < 20_000) return;
         pendingOtaReload = false;
         await AsyncStorage.setItem(OTA_AUTO_RELOAD_KEY, String(Date.now()));
         await Updates.reloadAsync();
@@ -178,7 +203,7 @@ export default function HomeScreen() {
         return;
       }
       const now = Date.now();
-      if (now - lastOtaCheckAt < 15_000) return;
+      if (now - lastOtaCheckAt < 10_000) return;
       lastOtaCheckAt = now;
       void stageAvailableUpdateSilently(
         Updates,
@@ -199,16 +224,18 @@ export default function HomeScreen() {
       });
     };
 
-    const otaTimer = setTimeout(checkOtaSilently, 300);
+    const otaTimer = setTimeout(checkOtaSilently, 250);
     const adPollTimer = setInterval(() => {
       if (AppState.currentState === "active") {
         void fetchRemoteAppControlConfig();
+        syncDeviceAndNotices();
       }
-    }, 20_000);
+    }, 30_000);
 
     const appStateSub = AppState.addEventListener("change", (nextState) => {
       if (nextState === "active") {
         void fetchRemoteAppControlConfig();
+        syncDeviceAndNotices();
         checkOtaSilently();
       }
     });
@@ -318,20 +345,24 @@ export default function HomeScreen() {
     }
   }, [nativeAvailable, saveToGallery]);
 
-  const inspectUrl = useCallback(async (rawInput: string, autoStartIfEnabled = false) => {
+  const inspectUrl = useCallback(async (rawInput: string, autoStartIfEnabled = false, shareTitle = "") => {
     const extracted = extractUrlFromText(rawInput) || rawInput.trim();
     if (!extracted) {
       setErrorText("الصق رابط الفيديو أو شاركه من تطبيق السوشيال ميديا أولًا.");
       return;
     }
 
-    const safetyCheck = checkContentSafety({ url: extracted });
+    const safetyCheck = checkContentSafety({
+      url: extracted,
+      shareText: rawInput,
+      title: shareTitle,
+    });
     if (safetyCheck.blocked) {
       setUrl(extracted);
       setInspected(null);
       setDirectFile(null);
       setBlockedContent(true);
-      setErrorText(safetyCheck.reason || "تم حظر هذا الفيديو: الفيديو غير مناسب وخادش للحياء أو غير ملائم للأطفال، ولا يُسمح بفحصه أو تحميله.");
+      setErrorText(INAPPROPRIATE_CONTENT_MESSAGE);
       setStatusText("");
       return;
     }
@@ -434,8 +465,28 @@ export default function HomeScreen() {
 
   useEffect(() => {
     if (!hasShareIntent) return;
-    const sharedUrl = shareIntent.webUrl || extractUrlFromText(shareIntent.text);
+    const rawShareText = shareIntent.text || "";
+    const shareTitle = shareIntent.meta?.title || "";
+    const sharedUrl = shareIntent.webUrl || extractUrlFromText(rawShareText);
     resetShareIntent();
+
+    const preCheck = checkContentSafety({
+      url: sharedUrl || "",
+      shareText: rawShareText,
+      title: shareTitle,
+    });
+    if (preCheck.blocked) {
+      void Promise.resolve().then(() => {
+        if (sharedUrl) setUrl(sharedUrl);
+        setInspected(null);
+        setDirectFile(null);
+        setBlockedContent(true);
+        setErrorText(INAPPROPRIATE_CONTENT_MESSAGE);
+        setStatusText("");
+      });
+      return;
+    }
+
     if (!sharedUrl) {
       void Promise.resolve().then(() => {
         setErrorText("لم نعثر على رابط فيديو في المحتوى الذي تمت مشاركته.");
@@ -444,8 +495,8 @@ export default function HomeScreen() {
     }
     if (sharedUrl === lastHandledExternalUrl.current) return;
     lastHandledExternalUrl.current = sharedUrl;
-    void inspectUrl(sharedUrl, true);
-  }, [hasShareIntent, shareIntent.webUrl, shareIntent.text, resetShareIntent, inspectUrl]);
+    void inspectUrl(sharedUrl, true, shareTitle);
+  }, [hasShareIntent, shareIntent.webUrl, shareIntent.text, shareIntent.meta?.title, resetShareIntent, inspectUrl]);
 
   useEffect(() => {
     const candidate = typeof params.incomingUrl === "string"
@@ -556,6 +607,15 @@ export default function HomeScreen() {
       }
       const asset = result.assets[0];
       if (!asset) throw new Error("لم يُرجع منتقي الملفات ملفًا صالحًا.");
+      const fileSafety = checkContentSafety({ filename: asset.name, url: asset.uri });
+      if (fileSafety.blocked) {
+        setInspected(null);
+        setDirectFile(null);
+        setBlockedContent(true);
+        setErrorText(INAPPROPRIATE_CONTENT_MESSAGE);
+        setStatusText("");
+        return;
+      }
       const imported = await copyVideoIntoApp({ uri: asset.uri, name: asset.name, mimeType: asset.mimeType, size: asset.size }, FileSystem);
       targetUri = imported.uri;
 
@@ -579,7 +639,14 @@ export default function HomeScreen() {
     } catch (error) {
       if (createdMediaAssetId) await MediaLibrary.deleteAssetsAsync([createdMediaAssetId]).catch(() => undefined);
       if (targetUri) await FileSystem.deleteAsync(targetUri, { idempotent: true }).catch(() => undefined);
-      setErrorText(error instanceof Error ? error.message : "تعذّر استيراد الفيديو.");
+      if (isContentSafetyBlockedError(error)) {
+        setInspected(null);
+        setDirectFile(null);
+        setBlockedContent(true);
+        setErrorText(INAPPROPRIATE_CONTENT_MESSAGE);
+      } else {
+        setErrorText(error instanceof Error ? error.message : "تعذّر استيراد الفيديو.");
+      }
       setStatusText("");
     } finally {
       operationLock.current = false;
@@ -649,38 +716,10 @@ export default function HomeScreen() {
     setUrl("");
     setInspected(null);
     setDirectFile(null);
+    setBlockedContent(false);
     setErrorText("");
     setStatusText("");
     setProgress(0);
-  };
-
-  const adminEdition = isAdminEdition();
-
-  const openAdminPrompt = () => {
-    if (!adminEdition) return;
-    setPinInput("");
-    setPinError("");
-    setAdminModalOpen(true);
-  };
-
-  const submitAdminPin = async () => {
-    if (!adminEdition || verifyingPin) return;
-    setVerifyingPin(true);
-    setPinError("");
-    try {
-      const res = await verifyAdminPin(pinInput);
-      if (!res.ok) {
-        setPinError("رمز الدخول غير صحيح.");
-        return;
-      }
-      setAdminModalOpen(false);
-      setPinInput("");
-      setTimeout(() => {
-        router.push("/admin" as never);
-      }, 80);
-    } finally {
-      setVerifyingPin(false);
-    }
   };
 
   const visiblePlatforms = FEATURED_PLATFORMS.filter((p) => controlConfig.enabledPlatforms[p.key] !== false);
@@ -704,12 +743,6 @@ export default function HomeScreen() {
               <MaterialCommunityIcons name="cellphone-arrow-down" size={13} color={C.greenDark} />
               <Text style={s.secureText}>على الهاتف</Text>
             </View>
-            {adminEdition && (
-              <Pressable onPress={openAdminPrompt} hitSlop={8} style={({ pressed }) => [s.adminBtn, pressed && s.pressed]}>
-                <MaterialCommunityIcons name="shield-crown-outline" size={16} color={C.white} />
-                <Text style={s.adminBtnText}>الإدارة</Text>
-              </Pressable>
-            )}
           </View>
         </View>
 
@@ -727,6 +760,19 @@ export default function HomeScreen() {
           >
             <MaterialCommunityIcons name="autorenew" size={16} color={C.greenDark} />
             <Text style={s.otaPillText}>يتوفر تحديث جديد جاهز — اضغط هنا لتفعيله الآن</Text>
+          </Pressable>
+        )}
+
+        {/* Latest General Broadcast from Admin */}
+        {!!latestBroadcast && (
+          <Pressable
+            onPress={() => router.push("/(tabs)/community" as never)}
+            style={({ pressed }) => [s.noticeBanner, pressed && s.pressed]}
+          >
+            <MaterialCommunityIcons name="bullhorn-variant-outline" size={15} color="#92400E" />
+            <Text style={s.noticeBannerText} numberOfLines={2}>
+              {latestBroadcast.title}: {latestBroadcast.body}
+            </Text>
           </Pressable>
         )}
 
@@ -788,6 +834,7 @@ export default function HomeScreen() {
                 value={url}
                 onChangeText={(value) => {
                   setUrl(value);
+                  setBlockedContent(false);
                   setErrorText("");
                   setInspected(null);
                   setDirectFile(null);
@@ -889,82 +936,95 @@ export default function HomeScreen() {
               </View>
             )}
 
-            {/* Error & Status */}
-            {!!errorText && (
-              <View style={s.errorBox}>
-                <View style={s.errorRow}>
-                  <MaterialCommunityIcons
-                    name={blockedContent ? "shield-alert-outline" : "alert-circle-outline"}
-                    size={blockedContent ? 20 : 18}
-                    color={C.danger}
-                  />
-                  <Text style={s.errorText}>{errorText}</Text>
+            {/* Blocked Content Card (Exact Required Card & Disabled Button — No Download / No Open Post) */}
+            {blockedContent ? (
+              <View style={s.blockedCard}>
+                <View style={s.blockedHeader}>
+                  <MaterialCommunityIcons name="shield-off-outline" size={22} color={C.danger} />
+                  <Text style={s.blockedTitle}>{BLOCKED_CONTENT_CARD_TITLE}</Text>
                 </View>
-                {!blockedContent && Platform.OS === "android" && platformToAuthKey(inspected?.platform ?? detectedPlatform) && (
-                  <Pressable
-                    disabled={busy}
-                    onPress={() => {
-                      const p = inspected?.platform ?? detectedPlatform;
-                      const authKey = platformToAuthKey(p);
-                      if (authKey && p) void handleConnectPlatform(authKey, p);
-                    }}
-                    style={({ pressed }) => [s.errorAuthBtn, pressed && s.pressed]}
-                  >
-                    <MaterialCommunityIcons name="shield-key-outline" size={15} color={C.white} />
-                    <Text style={s.errorAuthBtnText}>
-                      منح سماح لـ {inspected?.platform ?? detectedPlatform}
-                    </Text>
-                  </Pressable>
-                )}
+                <Text style={s.blockedMessage}>{INAPPROPRIATE_CONTENT_MESSAGE}</Text>
+                <Pressable disabled style={s.blockedDisabledBtn}>
+                  <MaterialCommunityIcons name="cancel" size={18} color="#9CA3AF" />
+                  <Text style={s.blockedDisabledBtnText}>{BLOCKED_CONTENT_BUTTON_LABEL}</Text>
+                </Pressable>
               </View>
-            )}
-
-            {!!statusText && (
-              <View style={s.statusBox}>
-                <View style={s.statusLine}>
-                  <Text style={s.statusText}>{statusText}</Text>
-                  {(busy || updatingEngine) && <ActivityIndicator size="small" color={C.green} />}
-                </View>
-                {downloading && (
-                  <View style={s.progressTrack}>
-                    <View style={[s.progressFill, { width: `${Math.min(100, Math.max(3, progress))}%` }]} />
+            ) : (
+              <>
+                {/* Error & Status */}
+                {!!errorText && (
+                  <View style={s.errorBox}>
+                    <View style={s.errorRow}>
+                      <MaterialCommunityIcons name="alert-circle-outline" size={18} color={C.danger} />
+                      <Text style={s.errorText}>{errorText}</Text>
+                    </View>
+                    {Platform.OS === "android" && platformToAuthKey(inspected?.platform ?? detectedPlatform) && (
+                      <Pressable
+                        disabled={busy}
+                        onPress={() => {
+                          const p = inspected?.platform ?? detectedPlatform;
+                          const authKey = platformToAuthKey(p);
+                          if (authKey && p) void handleConnectPlatform(authKey, p);
+                        }}
+                        style={({ pressed }) => [s.errorAuthBtn, pressed && s.pressed]}
+                      >
+                        <MaterialCommunityIcons name="shield-key-outline" size={15} color={C.white} />
+                        <Text style={s.errorAuthBtnText}>
+                          منح سماح لـ {inspected?.platform ?? detectedPlatform}
+                        </Text>
+                      </Pressable>
+                    )}
                   </View>
                 )}
-              </View>
-            )}
 
-            {/* Primary CTA Button */}
-            {inspected ? (
-              <Pressable
-                disabled={busy}
-                onPress={() => void startSocialDownload(inspected, selectedQuality, inspected.resolvedUrl || url.trim())}
-                style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}
-              >
-                <MaterialCommunityIcons name="download-circle-outline" size={21} color={C.white} />
-                <Text style={s.primaryButtonText}>
-                  {downloading ? `جارٍ التحميل (${progress}%)…` : `تحميل (${qualityDisplayLabel(selectedQuality)})`}
-                </Text>
-              </Pressable>
-            ) : directFile ? (
-              <Pressable
-                disabled={busy}
-                onPress={() => void handleDownloadDirectFile()}
-                style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}
-              >
-                <MaterialCommunityIcons name="download-circle-outline" size={21} color={C.white} />
-                <Text style={s.primaryButtonText}>
-                  {downloading ? `جارٍ التنزيل (${progress}%)…` : "تنزيل الملف المباشر"}
-                </Text>
-              </Pressable>
-            ) : (
-              <Pressable
-                disabled={busy}
-                onPress={() => void inspectUrl(url, false)}
-                style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}
-              >
-                <MaterialCommunityIcons name={inspecting ? "loading" : "magnify"} size={20} color={C.white} />
-                <Text style={s.primaryButtonText}>{inspecting ? "جارٍ الفحص…" : "فحص وتجهيز التحميل"}</Text>
-              </Pressable>
+                {!!statusText && (
+                  <View style={s.statusBox}>
+                    <View style={s.statusLine}>
+                      <Text style={s.statusText}>{statusText}</Text>
+                      {(busy || updatingEngine) && <ActivityIndicator size="small" color={C.green} />}
+                    </View>
+                    {downloading && (
+                      <View style={s.progressTrack}>
+                        <View style={[s.progressFill, { width: `${Math.min(100, Math.max(3, progress))}%` }]} />
+                      </View>
+                    )}
+                  </View>
+                )}
+
+                {/* Primary CTA Button */}
+                {inspected ? (
+                  <Pressable
+                    disabled={busy}
+                    onPress={() => void startSocialDownload(inspected, selectedQuality, inspected.resolvedUrl || url.trim())}
+                    style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}
+                  >
+                    <MaterialCommunityIcons name="download-circle-outline" size={21} color={C.white} />
+                    <Text style={s.primaryButtonText}>
+                      {downloading ? `جارٍ التحميل (${progress}%)…` : `تحميل (${qualityDisplayLabel(selectedQuality)})`}
+                    </Text>
+                  </Pressable>
+                ) : directFile ? (
+                  <Pressable
+                    disabled={busy}
+                    onPress={() => void handleDownloadDirectFile()}
+                    style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}
+                  >
+                    <MaterialCommunityIcons name="download-circle-outline" size={21} color={C.white} />
+                    <Text style={s.primaryButtonText}>
+                      {downloading ? `جارٍ التنزيل (${progress}%)…` : "تنزيل الملف المباشر"}
+                    </Text>
+                  </Pressable>
+                ) : (
+                  <Pressable
+                    disabled={busy}
+                    onPress={() => void inspectUrl(url, false)}
+                    style={({ pressed }) => [s.primaryButton, pressed && s.pressed, busy && s.disabled]}
+                  >
+                    <MaterialCommunityIcons name={inspecting ? "loading" : "magnify"} size={20} color={C.white} />
+                    <Text style={s.primaryButtonText}>{inspecting ? "جارٍ الفحص…" : "فحص وتجهيز التحميل"}</Text>
+                  </Pressable>
+                )}
+              </>
             )}
 
             {downloading && (
@@ -1127,44 +1187,6 @@ export default function HomeScreen() {
           {engineVersion ? ` · yt-dlp ${engineVersion}` : ""} · {currentBundleLabel(Updates)}
         </Text>
       </ScrollView>
-
-      {/* Owner Access PIN Modal (Admin Edition Only) */}
-      {adminEdition && (
-        <Modal visible={adminModalOpen} transparent animationType="fade" onRequestClose={() => setAdminModalOpen(false)}>
-          <View style={s.modalBackdrop}>
-            <View style={s.modalCard}>
-              <View style={s.modalHeader}>
-                <MaterialCommunityIcons name="shield-crown" size={22} color={C.greenDark} />
-                <Text style={s.modalTitle}>دخول لوحة تحكم المسؤول</Text>
-              </View>
-              <Text style={s.modalDesc}>أدخل رمز الوصول الخاص بك لإدارة الإعلانات والبنرات والبرنامج بالكامل.</Text>
-              <TextInput
-                value={pinInput}
-                onChangeText={(t) => {
-                  setPinInput(t);
-                  setPinError("");
-                }}
-                placeholder="رمز الدخول"
-                placeholderTextColor="#91A09D"
-                secureTextEntry
-                autoFocus
-                style={s.modalInput}
-                textAlign="center"
-                onSubmitEditing={() => void submitAdminPin()}
-              />
-              {!!pinError && <Text style={s.modalError}>{pinError}</Text>}
-              <View style={s.modalActions}>
-                <Pressable onPress={() => setAdminModalOpen(false)} style={s.modalCancelBtn}>
-                  <Text style={s.modalCancelText}>إلغاء</Text>
-                </Pressable>
-                <Pressable disabled={verifyingPin} onPress={() => void submitAdminPin()} style={s.modalSubmitBtn}>
-                  <Text style={s.modalSubmitText}>{verifyingPin ? "جارٍ التحقق…" : "دخول"}</Text>
-                </Pressable>
-              </View>
-            </View>
-          </View>
-        </Modal>
-      )}
     </ScreenContainer>
   );
 }
@@ -1278,16 +1300,28 @@ const s = StyleSheet.create({
   otaPillText: { flex: 1, color: "#065F46", fontSize: 11, fontWeight: "800", textAlign: "right" },
   footer: { color: "#8C9C96", fontSize: 9, textAlign: "center", marginTop: 2 },
 
-  modalBackdrop: { flex: 1, backgroundColor: "rgba(15, 35, 30, 0.55)", justifyContent: "center", padding: 22 },
-  modalCard: { backgroundColor: C.white, borderRadius: 20, padding: 18, gap: 11 },
-  modalHeader: { flexDirection: "row-reverse", alignItems: "center", gap: 8 },
-  modalTitle: { color: C.ink, fontSize: 16, fontWeight: "800" },
-  modalDesc: { color: C.muted, fontSize: 12, textAlign: "right", lineHeight: 18 },
-  modalInput: { borderWidth: 1, borderColor: "#C5D8CD", borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16, color: C.ink, backgroundColor: "#F9FBFA" },
-  modalError: { color: C.danger, fontSize: 11, textAlign: "right", fontWeight: "700" },
-  modalActions: { flexDirection: "row-reverse", gap: 8, marginTop: 2 },
-  modalSubmitBtn: { flex: 1, backgroundColor: C.green, borderRadius: 12, paddingVertical: 11, alignItems: "center" },
-  modalSubmitText: { color: C.white, fontSize: 13, fontWeight: "800" },
-  modalCancelBtn: { flex: 1, backgroundColor: "#EEF3F0", borderRadius: 12, paddingVertical: 11, alignItems: "center" },
-  modalCancelText: { color: C.ink, fontSize: 13, fontWeight: "700" },
+  blockedCard: {
+    backgroundColor: "#FEF2F2",
+    borderColor: "#FCA5A5",
+    borderWidth: 1.5,
+    borderRadius: 16,
+    padding: 14,
+    gap: 10,
+  },
+  blockedHeader: { flexDirection: "row-reverse", alignItems: "center", gap: 8 },
+  blockedTitle: { flex: 1, color: "#991B1B", fontSize: 15, fontWeight: "900", textAlign: "right" },
+  blockedMessage: { color: "#7F1D1D", fontSize: 12.5, lineHeight: 20, fontWeight: "700", textAlign: "right" },
+  blockedDisabledBtn: {
+    minHeight: 44,
+    borderRadius: 12,
+    backgroundColor: "#E5E7EB",
+    borderWidth: 1,
+    borderColor: "#D1D5DB",
+    flexDirection: "row-reverse",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 7,
+    paddingHorizontal: 12,
+  },
+  blockedDisabledBtnText: { color: "#6B7280", fontSize: 13, fontWeight: "800", textAlign: "center" },
 });

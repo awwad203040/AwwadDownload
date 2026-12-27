@@ -48,12 +48,12 @@ export const ADMIN_WEB_HTML = `<!doctype html>
       <span class="badge" id="connBadge">متصل بالسحابة ✓</span>
     </div>
     <div class="downloads">
-      <a class="btn secondary" href="/download/latest.apk">تحميل تطبيق المستخدمين APK</a>
-      <a class="btn secondary" href="/download/admin.apk">تحميل تطبيق المسؤول APK</a>
+      <a class="btn secondary" href="/download/latest.apk">تحميل التطبيق الموحد APK</a>
     </div>
     <div id="loginBox" class="row" style="margin-top:14px">
-      <input id="pinInput" type="password" placeholder="أدخل رمز المسؤول (الافتراضي: 203040)" style="max-width:280px" onkeydown="if(event.key==='Enter')doLogin()" />
-      <button onclick="doLogin()">دخول للوحة التحكم</button>
+      <input id="emailInput" type="email" dir="ltr" placeholder="البريد الإلكتروني للمسؤول" style="max-width:260px" />
+      <input id="passInput" type="password" placeholder="كلمة المرور" style="max-width:220px" onkeydown="if(event.key==='Enter')doLogin()" />
+      <button onclick="doLogin()">دخول المسؤول</button>
     </div>
   </div>
 
@@ -192,10 +192,10 @@ export const ADMIN_WEB_HTML = `<!doctype html>
 
     <div id="tab-security" class="tab-pane" style="display:none">
       <div class="card">
-        <h2>تغيير رمز دخول المسؤول</h2>
-        <label>الرمز الحالي</label><input id="curPin" type="password" />
-        <label>الرمز الجديد (4 خانات فأكثر)</label><input id="newPin" type="password" />
-        <div style="margin-top:10px"><button onclick="updatePin()">تحديث الرمز</button></div>
+        <h2>أمان حساب المسؤول</h2>
+        <p style="font-size:13px;color:var(--muted);line-height:1.7">
+          بيانات الدخول (البريد الإلكتروني وكلمة المرور ومفتاح التوقيع) محفوظة حصريًا في متغيرات بيئة السيرفر على Google Cloud Run، ولا توجد أي كلمة سر داخل كود التطبيق.
+        </p>
       </div>
     </div>
   </div>
@@ -219,10 +219,11 @@ function switchTab(name) {
   document.querySelectorAll(".tab-pane").forEach(p => p.style.display = p.id === "tab-" + name ? "block" : "none");
 }
 async function doLogin() {
-  const pin = document.getElementById("pinInput").value.trim();
-  const r = await fetch("/api/admin/login", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ pin }) });
-  if (!r.ok) return toast("رمز الدخول غير صحيح", true);
-  const data = await r.json();
+  const email = document.getElementById("emailInput").value.trim();
+  const password = document.getElementById("passInput").value;
+  const r = await fetch("/api/admin/login", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ email, password }) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) return toast(data.error || "بيانات الدخول غير صحيحة", true);
   token = data.token; state = data.config;
   document.getElementById("loginBox").style.display = "none";
   document.getElementById("panel").style.display = "block";

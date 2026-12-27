@@ -4,6 +4,7 @@ export type AdFlashStyle = "pulse" | "neon" | "ticker" | "none";
 export type AdOpenMode = "landing" | "direct";
 export type AdContentType = "text" | "banner" | "image" | "video";
 export type AdSubmissionStatus = "pending" | "approved" | "rejected";
+export type AdApprovalStatus = "pending" | "approved";
 
 export type AdBannerItem = {
   id: string;
@@ -16,6 +17,7 @@ export type AdBannerItem = {
   accentColor: string;
   placement: "top" | "bottom";
   isActive: boolean;
+  approvalStatus?: AdApprovalStatus;
   clicks: number;
   fullDescription: string;
   banners: string[];
@@ -29,6 +31,37 @@ export type AdBannerItem = {
   durationDays?: number | null;
   startsAt?: string;
   expiresAt?: string;
+};
+
+export type BroadcastMessage = {
+  id: string;
+  title: string;
+  body: string;
+  createdAt: string;
+};
+
+export type DeviceChatMessage = {
+  id: string;
+  sender: "user" | "admin";
+  text: string;
+  createdAt: string;
+};
+
+export type DeviceConversation = {
+  deviceId: string;
+  messages: DeviceChatMessage[];
+  unreadByAdmin: number;
+  unreadByUser: number;
+  lastMessageAt: string;
+  lastMessagePreview: string;
+};
+
+export type AdminDashboardStats = {
+  totalDevices: number;
+  activeDevices24h: number;
+  visibleAds: number;
+  pendingAds: number;
+  unreadMessages: number;
 };
 
 export type AdSubmissionItem = {
@@ -244,6 +277,7 @@ export function computeExpiresAtIso(durationDays: number | null | undefined, fro
 }
 
 export function isAdCurrentlyVisible(ad: AdBannerItem, nowMs = Date.now()): boolean {
+  if (ad.approvalStatus === "pending") return false;
   if (!ad.isActive) return false;
   if (!ad.expiresAt) return true;
   const expiryMs = Date.parse(ad.expiresAt);
@@ -296,6 +330,7 @@ export function sanitizeAdBanner(raw: unknown, index = 0): AdBannerItem | null {
   const startsAt = sanitizeIsoString(raw.startsAt);
   const expiresAt = sanitizeIsoString(raw.expiresAt);
   const adType = raw.adType ? sanitizeAdContentType(raw.adType) : undefined;
+  const approvalStatus: AdApprovalStatus = raw.approvalStatus === "pending" ? "pending" : "approved";
   return {
     id,
     title,
@@ -308,7 +343,8 @@ export function sanitizeAdBanner(raw: unknown, index = 0): AdBannerItem | null {
       ? String(raw.accentColor)
       : "#0F5C4E",
     placement: raw.placement === "bottom" ? "bottom" : "top",
-    isActive: raw.isActive !== false,
+    isActive: approvalStatus === "pending" ? false : raw.isActive !== false,
+    approvalStatus,
     clicks: typeof raw.clicks === "number" && Number.isFinite(raw.clicks) && raw.clicks >= 0
       ? Math.floor(raw.clicks)
       : 0,

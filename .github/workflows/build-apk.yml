@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build Users APK and publish Android OTA bundle
+    name: Build Unified APK and publish Android OTA bundle
     runs-on: ubuntu-latest
     env:
       EXPO_PUBLIC_API_BASE_URL: ${{ vars.EXPO_PUBLIC_API_BASE_URL || 'https://awwad-download-api-546679920648.europe-west2.run.app' }}
@@ -62,13 +62,13 @@ jobs:
       - name: Generate native Android project
         run: pnpm exec expo prebuild --platform android --no-install
 
-      - name: Build standalone Users release APK with Gradle
+      - name: Build standalone unified release APK with Gradle
         run: |
           chmod +x android/gradlew
           cd android
           ./gradlew assembleRelease
 
-      - name: Verify Users APK bundle, alignment, and signature
+      - name: Verify unified APK bundle, alignment, and signature
         run: |
           APK=android/app/build/outputs/apk/release/app-release.apk
           test -s "$APK"
@@ -80,129 +80,21 @@ jobs:
           "$BUILD_TOOLS_DIR/zipalign" -c -p -v 4 "$APK" >/dev/null
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK"
 
-      - name: Stage Users release assets
+      - name: Stage unified release assets
         run: |
-          mkdir -p out-user
-          cp android/app/build/outputs/apk/release/app-release.apk "out-user/Awwad Download.apk"
-          cp android/app/build/outputs/apk/release/app-release.apk "out-user/AwwadDownload-v${{ github.run_number }}.apk"
-          cp -r release-ota/* out-user/
+          mkdir -p out-unified
+          cp android/app/build/outputs/apk/release/app-release.apk "out-unified/Awwad Download.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "out-unified/AwwadDownload-v${{ github.run_number }}.apk"
+          cp -r release-ota/* out-unified/
 
-      - name: Upload Users build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: user-release-files
-          path: out-user/
-
-  build-admin-apk:
-    name: Build Dedicated Admin Control APK
-    runs-on: ubuntu-latest
-    env:
-      EXPO_PUBLIC_API_BASE_URL: ${{ vars.EXPO_PUBLIC_API_BASE_URL || 'https://awwad-download-api-546679920648.europe-west2.run.app' }}
-      EXPO_PUBLIC_ADMIN_EDITION: "1"
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v6
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 9.12.0
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Set up Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Install JavaScript dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Export Android OTA bundle (Admin Edition)
-        run: pnpm exec expo export --platform android --output-dir dist-ota-admin
-
-      - name: Resolve Admin runtime version
-        id: ota-runtime-admin
-        shell: bash
-        run: |
-          runtime_version="$(pnpm exec expo-updates runtimeversion:resolve --platform android | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const value=JSON.parse(s.trim().split(/\r?\n/).at(-1)).runtimeVersion;if(!value)process.exit(1);console.log(value)})')"
-          test -n "$runtime_version"
-          echo "runtime_version=$runtime_version" >> "$GITHUB_OUTPUT"
-
-      - name: Prepare Admin OTA manifest and release assets
-        env:
-          OTA_RELEASE_TAG: apk-build-${{ github.run_number }}
-          OTA_RUNTIME_VERSION: ${{ steps.ota-runtime-admin.outputs.runtime_version }}
-          OTA_EXPORT_DIR: dist-ota-admin
-          OTA_RELEASE_ASSET_DIR: release-ota-admin
-          OTA_MANIFEST_FILENAME: expo-update-manifest-admin.json
-        run: node scripts/build-ota-release.mjs
-
-      - name: Generate native Android project (Admin Edition)
-        run: pnpm exec expo prebuild --platform android --no-install
-
-      - name: Build standalone Admin release APK with Gradle
-        run: |
-          chmod +x android/gradlew
-          cd android
-          ./gradlew assembleRelease
-
-      - name: Verify Admin APK bundle, alignment, and signature
-        run: |
-          APK=android/app/build/outputs/apk/release/app-release.apk
-          test -s "$APK"
-          unzip -l "$APK" | grep -q 'assets/index.android.bundle' || {
-            echo 'Admin APK is missing the embedded JavaScript bundle.' >&2
-            exit 1
-          }
-          BUILD_TOOLS_DIR="$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/"* | sort -V | tail -n 1)"
-          "$BUILD_TOOLS_DIR/zipalign" -c -p -v 4 "$APK" >/dev/null
-          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK"
-
-      - name: Stage Admin APK and OTA release assets
-        run: |
-          mkdir -p out-admin
-          cp android/app/build/outputs/apk/release/app-release.apk "out-admin/AwwadDownload-Admin.apk"
-          cp android/app/build/outputs/apk/release/app-release.apk "out-admin/AwwadDownload-Admin-v${{ github.run_number }}.apk"
-          cp -r release-ota-admin/* out-admin/
-
-      - name: Upload Admin build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: admin-release-files
-          path: out-admin/
-
-  publish-release:
-    name: Publish Users and Admin APKs as GitHub Release
-    needs: [build-apk, build-admin-apk]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download Users release files
-        uses: actions/download-artifact@v4
-        with:
-          name: user-release-files
-          path: release-bundle
-
-      - name: Download Admin release files
-        uses: actions/download-artifact@v4
-        with:
-          name: admin-release-files
-          path: release-bundle
-
-      - name: Publish APK and OTA assets as a GitHub Release
+      - name: Publish unified APK and OTA assets as GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-build-${{ github.run_number }}
-          name: AwwadDownload build ${{ github.run_number }}
+          name: AwwadDownload Unified build ${{ github.run_number }}
           target_commitish: ${{ github.sha }}
-          files: release-bundle/*
+          files: out-unified/*
           body: |
-            Standalone Users APK (`AwwadDownload-v${{ github.run_number }}.apk`) and Dedicated Admin APK (`AwwadDownload-Admin-v${{ github.run_number }}.apk`) built from commit ${{ github.sha }}.
-            Permanent Users Link: https://awwad-download-api-546679920648.europe-west2.run.app/download/latest.apk
-            Permanent Admin Link: https://awwad-download-api-546679920648.europe-west2.run.app/download/admin.apk
-            Live Backend & OTA (Users + Admin): https://awwad-download-api-546679920648.europe-west2.run.app
+            Single Unified Standalone APK (`AwwadDownload-v${{ github.run_number }}.apk`) built from commit ${{ github.sha }}.
+            Permanent Download Link: https://awwad-download-api-546679920648.europe-west2.run.app/download/latest.apk
+            Live Backend & OTA: https://awwad-download-api-546679920648.europe-west2.run.app

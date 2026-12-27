@@ -63,4 +63,17 @@ describe("copyVideoIntoApp", () => {
     await expect(copyVideoIntoApp(asset, failingFs, "test-7")).rejects.toThrow("copy failed");
     expect(failingFs.deleteAsync).toHaveBeenCalled();
   });
+
+  it("blocks inappropriate filenames before copying while allowing innocent names like البوسنة", async () => {
+    const blockedFs = mockFileSystem({ exists: true, size: 1234 });
+    await expect(
+      copyVideoIntoApp({ ...asset, name: "رقص_شرقي_مثير.mp4" }, blockedFs, "test-8"),
+    ).rejects.toThrow(/خادشة للحياء/);
+    expect(blockedFs.copyAsync).not.toHaveBeenCalled();
+
+    const safeFs = mockFileSystem({ exists: true, size: 1234 });
+    await expect(
+      copyVideoIntoApp({ ...asset, name: "رحلة_البوسنة_عريس.mp4" }, safeFs, "test-9"),
+    ).resolves.toMatchObject({ id: "test-9", extension: "mp4" });
+  });
 });

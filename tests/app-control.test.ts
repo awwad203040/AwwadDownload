@@ -83,6 +83,7 @@ describe("shared/app-control sanitizers", () => {
       accentColor: "#1E3A8A",
       placement: "bottom",
       isActive: true,
+      approvalStatus: "approved",
       clicks: 7,
     });
   });

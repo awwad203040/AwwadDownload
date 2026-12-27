@@ -18,6 +18,7 @@ const MAPPING = {
   "house.fill": "home",
   "arrow.down.circle.fill": "download-for-offline",
   "clock.fill": "history",
+  "megaphone.fill": "campaign",
   "paperplane.fill": "send",
   "chevron.left.forwardslash.chevron.right": "code",
   "chevron.right": "chevron-right",

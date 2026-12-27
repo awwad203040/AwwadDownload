@@ -1,16 +1,20 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as FileSystem from "expo-file-system/legacy";
+import * as SecureStore from "expo-secure-store";
+import { Platform } from "react-native";
 import {
   DEFAULT_APP_CONTROL_CONFIG,
   normalizeAppControlConfig,
+  type AdBannerItem,
+  type AdSubmissionItem,
+  type AdminDashboardStats,
   type AppControlConfig,
+  type BroadcastMessage,
+  type DeviceConversation,
 } from "@/shared/app-control";
 
 /**
  * Live persistent backend hosted on Google Cloud Run + Firestore.
- * Kept separate from EXPO_PUBLIC_API_BASE_URL so existing installed Users APKs
- * preserve their expo-updates runtimeVersion fingerprint and receive this switch
- * automatically via OTA without requiring a reinstall.
  */
 export const LIVE_CONTROL_API_BASE_URL =
   "https://awwad-download-api-546679920648.europe-west2.run.app";
@@ -21,18 +25,26 @@ export function getControlApiBaseUrl(): string {
 }
 
 const CONTROL_STORAGE_KEY = "awadload.control-config.v1";
-const ADMIN_PIN_STORAGE_KEY = "awadload.admin-pin.v1";
-const ADMIN_TOKEN_STORAGE_KEY = "awadload.admin-token.v1";
-export const DEFAULT_ADMIN_PIN = "203040";
+const ADMIN_SESSION_STORAGE_KEY = "awadload.admin-session.v2";
 
 export type RemoteSyncStatus = "unknown" | "online" | "offline";
+export type AdminSession = {
+  token: string;
+  email: string;
+  expiresAt: string;
+};
 
 type Listener = (config: AppControlConfig) => void;
 type SyncStatusListener = (status: RemoteSyncStatus) => void;
+type AdminSessionListener = (session: AdminSession | null) => void;
+
 const listeners = new Set<Listener>();
 const syncListeners = new Set<SyncStatusListener>();
+const sessionListeners = new Set<AdminSessionListener>();
+
 let currentConfig: AppControlConfig = DEFAULT_APP_CONTROL_CONFIG;
 let currentSyncStatus: RemoteSyncStatus = "unknown";
+let currentAdminSession: AdminSession | null = null;
 
 function notify(next: AppControlConfig) {
   currentConfig = next;
@@ -56,6 +68,51 @@ function notifySyncStatus(status: RemoteSyncStatus) {
   });
 }
 
+function notifyAdminSession(session: AdminSession | null) {
+  currentAdminSession = session;
+  sessionListeners.forEach((fn) => {
+    try {
+      fn(session);
+    } catch {
+      // Ignore subscriber errors
+    }
+  });
+}
+
+async function readSecureItem(key: string): Promise<string | null> {
+  if (Platform.OS !== "web") {
+    try {
+      return await SecureStore.getItemAsync(key);
+    } catch {
+      // Fall back to AsyncStorage
+    }
+  }
+  return AsyncStorage.getItem(key).catch(() => null);
+}
+
+async function writeSecureItem(key: string, value: string): Promise<void> {
+  if (Platform.OS !== "web") {
+    try {
+      await SecureStore.setItemAsync(key, value);
+      return;
+    } catch {
+      // Fall back to AsyncStorage
+    }
+  }
+  await AsyncStorage.setItem(key, value).catch(() => undefined);
+}
+
+async function deleteSecureItem(key: string): Promise<void> {
+  if (Platform.OS !== "web") {
+    try {
+      await SecureStore.deleteItemAsync(key);
+    } catch {
+      // Ignore
+    }
+  }
+  await AsyncStorage.removeItem(key).catch(() => undefined);
+}
+
 export function subscribeRemoteSyncStatus(listener: SyncStatusListener): () => void {
   syncListeners.add(listener);
   listener(currentSyncStatus);
@@ -76,8 +133,143 @@ export function subscribeAppControlConfig(listener: Listener): () => void {
   };
 }
 
+export function subscribeAdminSession(listener: AdminSessionListener): () => void {
+  sessionListeners.add(listener);
+  listener(currentAdminSession);
+  return () => {
+    sessionListeners.delete(listener);
+  };
+}
+
 export function getCachedAppControlConfig(): AppControlConfig {
   return currentConfig;
+}
+
+export function getCachedAdminSession(): AdminSession | null {
+  return currentAdminSession;
+}
+
+export async function loadStoredAdminSession(): Promise<AdminSession | null> {
+  try {
+    const raw = await readSecureItem(ADMIN_SESSION_STORAGE_KEY);
+    if (!raw) {
+      notifyAdminSession(null);
+      return null;
+    }
+    const parsed = JSON.parse(raw) as Partial<AdminSession>;
+    if (!parsed.token || !parsed.email || !parsed.expiresAt) {
+      await deleteSecureItem(ADMIN_SESSION_STORAGE_KEY);
+      notifyAdminSession(null);
+      return null;
+    }
+    if (Date.parse(parsed.expiresAt) <= Date.now()) {
+      await deleteSecureItem(ADMIN_SESSION_STORAGE_KEY);
+      notifyAdminSession(null);
+      return null;
+    }
+    const session: AdminSession = {
+      token: parsed.token,
+      email: parsed.email,
+      expiresAt: parsed.expiresAt,
+    };
+    notifyAdminSession(session);
+    return session;
+  } catch {
+    notifyAdminSession(null);
+    return null;
+  }
+}
+
+export async function logoutAdmin(): Promise<void> {
+  await deleteSecureItem(ADMIN_SESSION_STORAGE_KEY);
+  notifyAdminSession(null);
+}
+
+async function getAdminAuthHeaders(): Promise<Record<string, string> | null> {
+  const session = currentAdminSession ?? (await loadStoredAdminSession());
+  if (!session?.token) return null;
+  if (Date.parse(session.expiresAt) <= Date.now()) {
+    await logoutAdmin();
+    return null;
+  }
+  return { Authorization: `Bearer ${session.token}` };
+}
+
+export async function loginAsAdmin(
+  email: string,
+  password: string,
+): Promise<{ ok: boolean; session?: AdminSession; error?: string; retryAfterSeconds?: number }> {
+  const cleanEmail = email.trim();
+  if (!cleanEmail || !password) {
+    return { ok: false, error: "أدخل البريد الإلكتروني وكلمة المرور." };
+  }
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const res = await fetch(`${baseUrl}/api/admin/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: cleanEmail, password }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      token?: string;
+      email?: string;
+      expiresAt?: string;
+      config?: unknown;
+      error?: string;
+      retryAfterSeconds?: number;
+    };
+    if (res.ok && data.token && data.email && data.expiresAt) {
+      const session: AdminSession = {
+        token: data.token,
+        email: data.email,
+        expiresAt: data.expiresAt,
+      };
+      await writeSecureItem(ADMIN_SESSION_STORAGE_KEY, JSON.stringify(session));
+      notifyAdminSession(session);
+      if (data.config) {
+        const normalized = normalizeAppControlConfig(data.config);
+        await AsyncStorage.setItem(CONTROL_STORAGE_KEY, JSON.stringify(normalized)).catch(() => undefined);
+        notify(normalized);
+      }
+      return { ok: true, session };
+    }
+    return {
+      ok: false,
+      error: data.error || "البريد الإلكتروني أو كلمة المرور غير صحيحة.",
+      retryAfterSeconds: data.retryAfterSeconds,
+    };
+  } catch {
+    return { ok: false, error: "تعذّر الاتصال بالسيرفر للتحقق من حساب المسؤول." };
+  }
+}
+
+export async function verifyAdminSessionWithServer(): Promise<{ ok: boolean; email?: string }> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false };
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    const res = await fetch(`${baseUrl}/api/admin/me`, {
+      headers: { Accept: "application/json", ...headers },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false };
+    }
+    if (!res.ok) return { ok: false };
+    const data = (await res.json()) as { ok?: boolean; email?: string };
+    return { ok: data.ok === true, email: data.email };
+  } catch {
+    return { ok: false };
+  }
 }
 
 export async function loadAppControlConfig(): Promise<AppControlConfig> {
@@ -128,145 +320,422 @@ export async function fetchRemoteAppControlConfig(): Promise<AppControlConfig> {
       notify(remote);
     }
   } catch {
-    // Offline or backend not yet updated; keep local config cleanly
     notifySyncStatus("offline");
   }
   return currentConfig;
 }
 
-export async function getStoredAdminPin(): Promise<string> {
+export async function fetchAdminControlState(): Promise<{ ok: boolean; config?: AppControlConfig; unauthorized?: boolean }> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, unauthorized: true };
+  const baseUrl = getControlApiBaseUrl();
   try {
-    const pin = await AsyncStorage.getItem(ADMIN_PIN_STORAGE_KEY);
-    return pin && pin.trim().length >= 4 ? pin.trim() : DEFAULT_ADMIN_PIN;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const res = await fetch(`${baseUrl}/api/admin/state?_t=${Date.now()}`, {
+      headers: { Accept: "application/json", "Cache-Control": "no-cache", ...headers },
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, unauthorized: true };
+    }
+    if (!res.ok) {
+      notifySyncStatus("offline");
+      return { ok: false };
+    }
+    const config = normalizeAppControlConfig(await res.json());
+    notifySyncStatus("online");
+    return { ok: true, config };
   } catch {
-    return DEFAULT_ADMIN_PIN;
+    notifySyncStatus("offline");
+    return { ok: false };
   }
 }
 
-export async function verifyAdminPin(pinInput: string): Promise<{ ok: boolean; token?: string }> {
-  const trimmed = pinInput.trim();
-  if (!trimmed) return { ok: false };
-
+export async function fetchAdminStats(): Promise<{ ok: boolean; stats?: AdminDashboardStats; unauthorized?: boolean }> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, unauthorized: true };
   const baseUrl = getControlApiBaseUrl();
-  if (baseUrl) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10000);
-      const res = await fetch(`${baseUrl}/api/admin/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pin: trimmed }),
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      if (res.ok) {
-        const data = (await res.json()) as { token?: string; config?: unknown };
-        if (data.token) {
-          await AsyncStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, data.token).catch(() => undefined);
-          await AsyncStorage.setItem(ADMIN_PIN_STORAGE_KEY, trimmed).catch(() => undefined);
-        }
-        if (data.config) {
-          const remote = normalizeAppControlConfig(data.config);
-          await AsyncStorage.setItem(CONTROL_STORAGE_KEY, JSON.stringify(remote)).catch(() => undefined);
-          notify(remote);
-        }
-        return { ok: true, token: data.token };
-      }
-      if (res.status === 401 || res.status === 403) {
-        return { ok: false };
-      }
-    } catch {
-      // Fallback to local PIN verification if server unreachable/unupdated
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const res = await fetch(`${baseUrl}/api/admin/stats?_t=${Date.now()}`, {
+      headers: { Accept: "application/json", ...headers },
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, unauthorized: true };
     }
+    if (!res.ok) return { ok: false };
+    const data = (await res.json()) as { ok?: boolean; stats?: AdminDashboardStats };
+    return data.ok && data.stats ? { ok: true, stats: data.stats } : { ok: false };
+  } catch {
+    return { ok: false };
   }
-
-  const localPin = await getStoredAdminPin();
-  return { ok: trimmed === localPin };
 }
 
 export async function saveAdminControlConfig(
   nextConfig: AppControlConfig,
-  adminPin?: string,
-): Promise<{ config: AppControlConfig; syncedRemote: boolean }> {
+): Promise<{ config: AppControlConfig; syncedRemote: boolean; unauthorized?: boolean }> {
   const normalized = normalizeAppControlConfig({
     ...nextConfig,
     updatedAt: new Date().toISOString(),
   });
-  await AsyncStorage.setItem(CONTROL_STORAGE_KEY, JSON.stringify(normalized));
-  notify(normalized);
-
-  const baseUrl = getControlApiBaseUrl();
-  if (!baseUrl) {
-    return { config: normalized, syncedRemote: false };
+  const headers = await getAdminAuthHeaders();
+  if (!headers) {
+    return { config: normalized, syncedRemote: false, unauthorized: true };
   }
-
+  const baseUrl = getControlApiBaseUrl();
   try {
-    const token = await AsyncStorage.getItem(ADMIN_TOKEN_STORAGE_KEY).catch(() => null);
-    const pin = adminPin || (await getStoredAdminPin());
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
     const res = await fetch(`${baseUrl}/api/admin/state`, {
       method: "PUT",
       headers: {
         "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        "x-admin-pin": pin,
+        ...headers,
       },
       body: JSON.stringify(normalized),
       signal: controller.signal,
     });
     clearTimeout(timer);
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { config: normalized, syncedRemote: false, unauthorized: true };
+    }
     if (res.ok) {
       const saved = normalizeAppControlConfig(await res.json());
       notifySyncStatus("online");
-      await AsyncStorage.setItem(CONTROL_STORAGE_KEY, JSON.stringify(saved)).catch(() => undefined);
-      notify(saved);
+      void fetchRemoteAppControlConfig();
       return { config: saved, syncedRemote: true };
     }
     notifySyncStatus("offline");
   } catch {
     notifySyncStatus("offline");
-    // Keep local save
   }
   return { config: normalized, syncedRemote: false };
 }
 
-export async function changeAdminPin(currentPin: string, newPin: string): Promise<{ ok: boolean; syncedRemote: boolean; error?: string }> {
-  const cleanNew = newPin.trim();
-  if (cleanNew.length < 4 || cleanNew.length > 24) {
-    return { ok: false, syncedRemote: false, error: "يجب أن يكون رمز الدخول من 4 إلى 24 حرفًا أو رقمًا." };
-  }
-
-  const verified = await verifyAdminPin(currentPin);
-  if (!verified.ok) {
-    return { ok: false, syncedRemote: false, error: "رمز الدخول الحالي غير صحيح." };
-  }
-
-  await AsyncStorage.setItem(ADMIN_PIN_STORAGE_KEY, cleanNew);
+export async function createAdminAd(
+  payload: Record<string, unknown>,
+): Promise<{ ok: boolean; ad?: AdBannerItem; config?: AppControlConfig; error?: string; unauthorized?: boolean }> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, unauthorized: true, error: "يرجى تسجيل الدخول كمسؤول أولًا." };
   const baseUrl = getControlApiBaseUrl();
-  if (!baseUrl) return { ok: true, syncedRemote: false };
-
   try {
-    const token = await AsyncStorage.getItem(ADMIN_TOKEN_STORAGE_KEY).catch(() => null);
-    const res = await fetch(`${baseUrl}/api/admin/pin`, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({ currentPin: currentPin.trim(), newPin: cleanNew }),
+    const res = await fetch(`${baseUrl}/api/admin/ads`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(payload),
     });
-    if (res.ok) {
-      const data = (await res.json()) as { token?: string };
-      if (data.token) {
-        await AsyncStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, data.token).catch(() => undefined);
-      }
-      return { ok: true, syncedRemote: true };
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, unauthorized: true, error: "انتهت جلسة المسؤول." };
     }
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; ad?: AdBannerItem; config?: unknown; error?: string };
+    if (res.ok && data.ok && data.config) {
+      return { ok: true, ad: data.ad, config: normalizeAppControlConfig(data.config) };
+    }
+    return { ok: false, error: data.error || "تعذّر إضافة الإعلان." };
   } catch {
-    // Local change still saved
+    return { ok: false, error: "تعذّر الاتصال بالسيرفر." };
   }
-  return { ok: true, syncedRemote: false };
+}
+
+export async function updateAdminAd(
+  adId: string,
+  payload: Record<string, unknown>,
+): Promise<{ ok: boolean; ad?: AdBannerItem; config?: AppControlConfig; error?: string; unauthorized?: boolean }> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, unauthorized: true, error: "يرجى تسجيل الدخول كمسؤول أولًا." };
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const res = await fetch(`${baseUrl}/api/admin/ads/${encodeURIComponent(adId)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(payload),
+    });
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, unauthorized: true, error: "انتهت جلسة المسؤول." };
+    }
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; ad?: AdBannerItem; config?: unknown; error?: string };
+    if (res.ok && data.ok && data.config) {
+      void fetchRemoteAppControlConfig();
+      return { ok: true, ad: data.ad, config: normalizeAppControlConfig(data.config) };
+    }
+    return { ok: false, error: data.error || "تعذّر تعديل الإعلان." };
+  } catch {
+    return { ok: false, error: "تعذّر الاتصال بالسيرفر." };
+  }
+}
+
+export async function approveAndPublishAdminAd(
+  adId: string,
+  overrides: Record<string, unknown> = {},
+): Promise<{ ok: boolean; ad?: AdBannerItem; config?: AppControlConfig; error?: string; unauthorized?: boolean }> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, unauthorized: true, error: "يرجى تسجيل الدخول كمسؤول أولًا." };
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const res = await fetch(`${baseUrl}/api/admin/ads/${encodeURIComponent(adId)}/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(overrides),
+    });
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, unauthorized: true, error: "انتهت جلسة المسؤول." };
+    }
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; ad?: AdBannerItem; config?: unknown; error?: string };
+    if (res.ok && data.ok && data.config) {
+      void fetchRemoteAppControlConfig();
+      return { ok: true, ad: data.ad, config: normalizeAppControlConfig(data.config) };
+    }
+    return { ok: false, error: data.error || "تعذّر اعتماد ونشر الإعلان." };
+  } catch {
+    return { ok: false, error: "تعذّر الاتصال بالسيرفر." };
+  }
+}
+
+export async function toggleAdminAdActive(
+  adId: string,
+  isActive: boolean,
+): Promise<{ ok: boolean; config?: AppControlConfig; error?: string; unauthorized?: boolean }> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, unauthorized: true, error: "يرجى تسجيل الدخول كمسؤول أولًا." };
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const res = await fetch(`${baseUrl}/api/admin/ads/${encodeURIComponent(adId)}/toggle`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({ isActive }),
+    });
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, unauthorized: true, error: "انتهت جلسة المسؤول." };
+    }
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; config?: unknown; error?: string };
+    if (res.ok && data.ok && data.config) {
+      void fetchRemoteAppControlConfig();
+      return { ok: true, config: normalizeAppControlConfig(data.config) };
+    }
+    return { ok: false, error: data.error || "تعذّر تغيير حالة الإعلان." };
+  } catch {
+    return { ok: false, error: "تعذّر الاتصال بالسيرفر." };
+  }
+}
+
+export async function deleteAdminAd(
+  adId: string,
+): Promise<{ ok: boolean; config?: AppControlConfig; error?: string; unauthorized?: boolean }> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, unauthorized: true, error: "يرجى تسجيل الدخول كمسؤول أولًا." };
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const res = await fetch(`${baseUrl}/api/admin/ads/${encodeURIComponent(adId)}`, {
+      method: "DELETE",
+      headers,
+    });
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, unauthorized: true, error: "انتهت جلسة المسؤول." };
+    }
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; config?: unknown; error?: string };
+    if (res.ok && data.ok && data.config) {
+      void fetchRemoteAppControlConfig();
+      return { ok: true, config: normalizeAppControlConfig(data.config) };
+    }
+    return { ok: false, error: data.error || "تعذّر حذف الإعلان." };
+  } catch {
+    return { ok: false, error: "تعذّر الاتصال بالسيرفر." };
+  }
+}
+
+export async function fetchBroadcasts(): Promise<BroadcastMessage[]> {
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    const res = await fetch(`${baseUrl}/api/broadcasts?_t=${Date.now()}`, {
+      headers: { Accept: "application/json", "Cache-Control": "no-cache" },
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return [];
+    const data = (await res.json()) as { ok?: boolean; broadcasts?: BroadcastMessage[] };
+    return Array.isArray(data.broadcasts) ? data.broadcasts : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function sendAdminBroadcast(
+  title: string,
+  body: string,
+): Promise<{ ok: boolean; broadcast?: BroadcastMessage; error?: string; unauthorized?: boolean }> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, unauthorized: true, error: "يرجى تسجيل الدخول كمسؤول أولًا." };
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const res = await fetch(`${baseUrl}/api/admin/broadcasts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({ title, body }),
+    });
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, unauthorized: true, error: "انتهت جلسة المسؤول." };
+    }
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; broadcast?: BroadcastMessage; error?: string };
+    return res.ok && data.ok ? { ok: true, broadcast: data.broadcast } : { ok: false, error: data.error || "تعذّر إرسال الرسالة العامة." };
+  } catch {
+    return { ok: false, error: "تعذّر الاتصال بالسيرفر." };
+  }
+}
+
+export async function deleteAdminBroadcast(id: string): Promise<{ ok: boolean; unauthorized?: boolean }> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, unauthorized: true };
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const res = await fetch(`${baseUrl}/api/admin/broadcasts/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers,
+    });
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, unauthorized: true };
+    }
+    return { ok: res.ok };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function fetchDeviceConversation(deviceId: string): Promise<DeviceConversation | null> {
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    const res = await fetch(`${baseUrl}/api/messages?deviceId=${encodeURIComponent(deviceId)}&_t=${Date.now()}`, {
+      headers: { Accept: "application/json", "Cache-Control": "no-cache" },
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = (await res.json()) as { ok?: boolean; conversation?: DeviceConversation };
+    return data.ok && data.conversation ? data.conversation : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function sendDeviceMessage(
+  deviceId: string,
+  text: string,
+): Promise<{ ok: boolean; conversation?: DeviceConversation; error?: string }> {
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const res = await fetch(`${baseUrl}/api/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceId, text }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; conversation?: DeviceConversation; error?: string };
+    return res.ok && data.ok
+      ? { ok: true, conversation: data.conversation }
+      : { ok: false, error: data.error || "تعذّر إرسال الرسالة." };
+  } catch {
+    return { ok: false, error: "تعذّر الاتصال بالسيرفر." };
+  }
+}
+
+export async function markDeviceMessagesRead(deviceId: string): Promise<void> {
+  const baseUrl = getControlApiBaseUrl();
+  await fetch(`${baseUrl}/api/messages/read`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ deviceId }),
+  }).catch(() => undefined);
+}
+
+export async function fetchAdminConversations(): Promise<{
+  ok: boolean;
+  conversations: DeviceConversation[];
+  totalUnread: number;
+  unauthorized?: boolean;
+}> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, conversations: [], totalUnread: 0, unauthorized: true };
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const res = await fetch(`${baseUrl}/api/admin/messages?_t=${Date.now()}`, {
+      headers: { Accept: "application/json", ...headers },
+      cache: "no-store",
+    });
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, conversations: [], totalUnread: 0, unauthorized: true };
+    }
+    if (!res.ok) return { ok: false, conversations: [], totalUnread: 0 };
+    const data = (await res.json()) as {
+      ok?: boolean;
+      totalUnread?: number;
+      conversations?: DeviceConversation[];
+    };
+    return {
+      ok: true,
+      totalUnread: data.totalUnread || 0,
+      conversations: Array.isArray(data.conversations) ? data.conversations : [],
+    };
+  } catch {
+    return { ok: false, conversations: [], totalUnread: 0 };
+  }
+}
+
+export async function replyAdminConversation(
+  deviceId: string,
+  text: string,
+): Promise<{ ok: boolean; conversation?: DeviceConversation; error?: string; unauthorized?: boolean }> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, unauthorized: true, error: "يرجى تسجيل الدخول كمسؤول." };
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const res = await fetch(`${baseUrl}/api/admin/messages/${encodeURIComponent(deviceId)}/reply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({ text }),
+    });
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, unauthorized: true, error: "انتهت جلسة المسؤول." };
+    }
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; conversation?: DeviceConversation; error?: string };
+    return res.ok && data.ok
+      ? { ok: true, conversation: data.conversation }
+      : { ok: false, error: data.error || "تعذّر إرسال الرد." };
+  } catch {
+    return { ok: false, error: "تعذّر الاتصال بالسيرفر." };
+  }
+}
+
+export async function markAdminConversationRead(deviceId: string): Promise<void> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return;
+  const baseUrl = getControlApiBaseUrl();
+  await fetch(`${baseUrl}/api/admin/messages/${encodeURIComponent(deviceId)}/read`, {
+    method: "POST",
+    headers,
+  }).catch(() => undefined);
 }
 
 export async function trackAdClick(adId: string): Promise<void> {
@@ -286,14 +755,11 @@ export async function trackAdClick(adId: string): Promise<void> {
   }
 }
 
-export async function resetAdminControlConfig(adminPin?: string): Promise<{ config: AppControlConfig; syncedRemote: boolean }> {
-  return saveAdminControlConfig(
-    {
-      ...DEFAULT_APP_CONTROL_CONFIG,
-      updatedAt: new Date().toISOString(),
-    },
-    adminPin,
-  );
+export async function resetAdminControlConfig(): Promise<{ config: AppControlConfig; syncedRemote: boolean; unauthorized?: boolean }> {
+  return saveAdminControlConfig({
+    ...DEFAULT_APP_CONTROL_CONFIG,
+    updatedAt: new Date().toISOString(),
+  });
 }
 
 const MAX_AD_MEDIA_BYTES = 20 * 1024 * 1024;
@@ -349,7 +815,6 @@ async function prepareTempUploadFile(
     return { ok: false, error: "الملف المختار فارغ أو تعذّر قراءة حجمه." };
   }
 
-  // Copy content:// URIs asynchronously (off Android main thread) into cache
   let uploadUri = sourceUri;
   let cleanup = false;
   if (sourceUri.startsWith("content://") && FileSystem.cacheDirectory) {
@@ -377,7 +842,6 @@ async function prepareTempUploadFile(
       };
     }
   } catch {
-    // Proceed only if size was already confirmed safe
     if (typeof knownSize !== "number" || knownSize > MAX_AD_MEDIA_BYTES) {
       if (cleanup) await FileSystem.deleteAsync(uploadUri, { idempotent: true }).catch(() => undefined);
       return { ok: false, error: "تعذّر التحقق من حجم الملف. اختر ملفًا أصغر من 20 ميجابايت." };
@@ -398,24 +862,14 @@ export async function uploadAdMediaFile(
     return { url: "", uploadedRemote: false, error: prepared.error };
   }
 
-  const baseDir = FileSystem.documentDirectory;
-  let localUri = prepared.uri;
-  if (baseDir) {
-    const mediaDir = `${baseDir}ad-media/`;
-    await FileSystem.makeDirectoryAsync(mediaDir, { intermediates: true }).catch(() => undefined);
-    const dest = `${mediaDir}ad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}${prepared.ext}`;
-    try {
-      await FileSystem.copyAsync({ from: prepared.uri, to: dest });
-      localUri = dest;
-    } catch {
-      localUri = prepared.uri;
-    }
+  const headers = await getAdminAuthHeaders();
+  if (!headers) {
+    if (prepared.cleanup) await FileSystem.deleteAsync(prepared.uri, { idempotent: true }).catch(() => undefined);
+    return { url: "", uploadedRemote: false, error: "يرجى تسجيل الدخول كمسؤول أولًا." };
   }
 
   const baseUrl = getControlApiBaseUrl();
   try {
-    const token = await AsyncStorage.getItem(ADMIN_TOKEN_STORAGE_KEY).catch(() => null);
-    const pin = await getStoredAdminPin();
     const safeName = encodeURIComponent(safeFilenameWithExt(filename, prepared.ext));
     const result = await FileSystem.uploadAsync(
       `${baseUrl}/api/admin/upload-binary?filename=${safeName}`,
@@ -425,8 +879,7 @@ export async function uploadAdMediaFile(
         uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
         headers: {
           "Content-Type": "application/octet-stream",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          "x-admin-pin": pin,
+          ...headers,
         },
       },
     );
@@ -434,128 +887,39 @@ export async function uploadAdMediaFile(
     if (result.status >= 200 && result.status < 300 && data?.url && /^https?:\/\//i.test(data.url)) {
       return { url: data.url, uploadedRemote: true };
     }
-    return { url: localUri, uploadedRemote: false, error: data?.error || "تعذّر رفع الملف إلى السيرفر." };
+    return { url: "", uploadedRemote: false, error: data?.error || "تعذّر رفع الملف إلى السيرفر." };
   } catch {
-    return { url: localUri, uploadedRemote: false, error: "تعذّر الاتصال بالسيرفر لرفع الملف." };
+    return { url: "", uploadedRemote: false, error: "تعذّر الاتصال بالسيرفر لرفع الملف." };
   } finally {
     if (prepared.cleanup) {
       await FileSystem.deleteAsync(prepared.uri, { idempotent: true }).catch(() => undefined);
     }
-  }
-}
-
-export async function uploadPublicAdMedia(
-  sourceUri: string,
-  filename?: string,
-  knownSize?: number | null,
-  mimeType?: string | null,
-): Promise<{ url: string; error?: string }> {
-  const prepared = await prepareTempUploadFile(sourceUri, filename, knownSize, mimeType);
-  if (!prepared.ok) {
-    return { url: "", error: prepared.error };
-  }
-
-  const baseUrl = getControlApiBaseUrl();
-  try {
-    const safeName = encodeURIComponent(safeFilenameWithExt(filename, prepared.ext));
-    const result = await FileSystem.uploadAsync(
-      `${baseUrl}/api/ads/upload-binary?filename=${safeName}`,
-      prepared.uri,
-      {
-        httpMethod: "POST",
-        uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
-        headers: {
-          "Content-Type": "application/octet-stream",
-        },
-      },
-    );
-    const data = safeParseJson<{ ok?: boolean; url?: string; error?: string }>(result.body);
-    if (result.status >= 200 && result.status < 300 && data?.url) {
-      return { url: data.url };
-    }
-    return { url: "", error: data?.error || "تعذّر رفع الملف إلى السيرفر. تأكد أن حجمه 20 ميجابايت أو أقل." };
-  } catch {
-    return { url: "", error: "تعذّر الاتصال بالسيرفر لرفع الملف. تأكد من الإنترنت وحاول مجددًا." };
-  } finally {
-    if (prepared.cleanup) {
-      await FileSystem.deleteAsync(prepared.uri, { idempotent: true }).catch(() => undefined);
-    }
-  }
-}
-
-export type SubmitAdPayload = {
-  adType: "text" | "banner" | "image" | "video";
-  title: string;
-  subtitle: string;
-  fullDescription: string;
-  advertiserName: string;
-  contactPhone: string;
-  targetUrl: string;
-  promoCode: string;
-  accentColor: string;
-  banners: string[];
-  flashMediaUrl: string;
-  requestedDays: number;
-};
-
-export async function submitUserAdRequest(
-  payload: SubmitAdPayload,
-): Promise<{
-  ok: boolean;
-  submission?: import("@/shared/app-control").AdSubmissionItem;
-  error?: string;
-}> {
-  const baseUrl = getControlApiBaseUrl();
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
-    const res = await fetch(`${baseUrl}/api/ads/submit`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    const data = (await res.json()) as {
-      ok?: boolean;
-      submission?: import("@/shared/app-control").AdSubmissionItem;
-      error?: string;
-    };
-    if (res.ok && data.ok && data.submission) {
-      return { ok: true, submission: data.submission };
-    }
-    return { ok: false, error: data.error || "تعذّر إرسال طلب الإعلان." };
-  } catch {
-    return { ok: false, error: "تعذّر الاتصال بالسيرفر. تأكد من الإنترنت وحاول مجددًا." };
   }
 }
 
 export async function fetchPendingAdSubmissions(): Promise<{
   ok: boolean;
-  submissions: import("@/shared/app-control").AdSubmissionItem[];
+  submissions: AdSubmissionItem[];
+  unauthorized?: boolean;
 }> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, submissions: [], unauthorized: true };
   const baseUrl = getControlApiBaseUrl();
   try {
-    const token = await AsyncStorage.getItem(ADMIN_TOKEN_STORAGE_KEY).catch(() => null);
-    const pin = await getStoredAdminPin();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
     const res = await fetch(`${baseUrl}/api/admin/submissions?_t=${Date.now()}`, {
-      headers: {
-        Accept: "application/json",
-        "Cache-Control": "no-cache",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        "x-admin-pin": pin,
-      },
+      headers: { Accept: "application/json", "Cache-Control": "no-cache", ...headers },
       cache: "no-store",
       signal: controller.signal,
     });
     clearTimeout(timer);
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, submissions: [], unauthorized: true };
+    }
     if (!res.ok) return { ok: false, submissions: [] };
-    const data = (await res.json()) as {
-      ok?: boolean;
-      submissions?: import("@/shared/app-control").AdSubmissionItem[];
-    };
+    const data = (await res.json()) as { ok?: boolean; submissions?: AdSubmissionItem[] };
     return { ok: true, submissions: Array.isArray(data.submissions) ? data.submissions : [] };
   } catch {
     return { ok: false, submissions: [] };
@@ -565,32 +929,31 @@ export async function fetchPendingAdSubmissions(): Promise<{
 export async function approveAdSubmission(
   submissionId: string,
   overrides: Record<string, unknown>,
-): Promise<{ ok: boolean; config?: AppControlConfig; error?: string }> {
+): Promise<{ ok: boolean; config?: AppControlConfig; error?: string; unauthorized?: boolean }> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, unauthorized: true, error: "يرجى تسجيل الدخول كمسؤول أولًا." };
   const baseUrl = getControlApiBaseUrl();
   try {
-    const token = await AsyncStorage.getItem(ADMIN_TOKEN_STORAGE_KEY).catch(() => null);
-    const pin = await getStoredAdminPin();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
     const res = await fetch(
       `${baseUrl}/api/admin/submissions/${encodeURIComponent(submissionId)}/approve`,
       {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          "x-admin-pin": pin,
-        },
+        headers: { "Content-Type": "application/json", ...headers },
         body: JSON.stringify(overrides),
         signal: controller.signal,
       },
     );
     clearTimeout(timer);
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, unauthorized: true, error: "انتهت جلسة المسؤول." };
+    }
     const data = (await res.json()) as { ok?: boolean; config?: unknown; error?: string };
     if (res.ok && data.ok && data.config) {
       const normalized = normalizeAppControlConfig(data.config);
-      await AsyncStorage.setItem(CONTROL_STORAGE_KEY, JSON.stringify(normalized)).catch(() => undefined);
-      notify(normalized);
+      void fetchRemoteAppControlConfig();
       notifySyncStatus("online");
       return { ok: true, config: normalized };
     }
@@ -602,25 +965,22 @@ export async function approveAdSubmission(
 
 export async function deleteAdSubmission(
   submissionId: string,
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; unauthorized?: boolean }> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, unauthorized: true, error: "يرجى تسجيل الدخول كمسؤول أولًا." };
   const baseUrl = getControlApiBaseUrl();
   try {
-    const token = await AsyncStorage.getItem(ADMIN_TOKEN_STORAGE_KEY).catch(() => null);
-    const pin = await getStoredAdminPin();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
     const res = await fetch(
       `${baseUrl}/api/admin/submissions/${encodeURIComponent(submissionId)}`,
-      {
-        method: "DELETE",
-        headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          "x-admin-pin": pin,
-        },
-        signal: controller.signal,
-      },
+      { method: "DELETE", headers, signal: controller.signal },
     );
     clearTimeout(timer);
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, unauthorized: true, error: "انتهت جلسة المسؤول." };
+    }
     if (res.ok) return { ok: true };
     const data = (await res.json().catch(() => ({}))) as { error?: string };
     return { ok: false, error: data.error || "تعذّر حذف الطلب." };

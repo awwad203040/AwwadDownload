@@ -1,3 +1,4 @@
+import { checkContentSafety, ContentSafetyBlockedError } from "../shared/content-safety";
 import { MAX_LOCAL_VIDEO_BYTES, validatePickedVideo, validateVideoHeader } from "./local-media";
 
 export type LocalPickedVideo = { uri: string; name: string; mimeType?: string | null; size?: number | null };
@@ -15,6 +16,10 @@ export async function copyVideoIntoApp(
   fileSystem: LocalFileSystem,
   id = `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`,
 ): Promise<{ id: string; uri: string; extension: string }> {
+  const safety = checkContentSafety({ filename: asset.name, url: asset.uri });
+  if (safety.blocked) {
+    throw new ContentSafetyBlockedError(safety.reason, safety.category);
+  }
   const sourceInfo = await fileSystem.getInfoAsync(asset.uri);
   if (!sourceInfo.exists) throw new Error("تعذّر قراءة الملف الذي اخترته من منتقي الجهاز.");
   const sourceSize = asset.size ?? sourceInfo.size;

@@ -19,6 +19,7 @@ export default function TabLayout() {
       tabBarStyle: { paddingTop: 7, paddingBottom: bottomPadding, height: 58 + bottomPadding, backgroundColor: "#FFFFFF", borderTopColor: "#E5EBE7", borderTopWidth: 0.5 },
     }}>
       <Tabs.Screen name="index" options={{ title: "تحميل", tabBarIcon: ({ color }) => <IconSymbol size={23} name="arrow.down.circle.fill" color={color} /> }} />
+      <Tabs.Screen name="community" options={{ title: "الإعلانات والتواصل", tabBarIcon: ({ color }) => <IconSymbol size={23} name="megaphone.fill" color={color} /> }} />
       <Tabs.Screen name="history" options={{ title: "السجل", tabBarIcon: ({ color }) => <IconSymbol size={23} name="clock.fill" color={color} /> }} />
     </Tabs>
   );
