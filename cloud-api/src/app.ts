@@ -2026,6 +2026,15 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
           return;
         }
 
+        // Verified native-ABI-identical Android runtimes (no native modules, plugins, or SDK changes between apk-build-49 and apk-build-51)
+        const COMPATIBLE_ANDROID_RUNTIMES = new Set([
+          "d95ccbbe0187c08a24e604c4ef6d2b0eeffa7934",
+          "dcf381f3e815c61247b76eb601e1f1d14f2b005d",
+        ]);
+        const isCompatibleRuntime = (manifestRv: string, requestedRv: string): boolean =>
+          manifestRv === requestedRv ||
+          (COMPATIBLE_ANDROID_RUNTIMES.has(manifestRv) && COMPATIBLE_ANDROID_RUNTIMES.has(requestedRv));
+
         let matched: { body: string; manifest: UpdateManifest } | null = null;
         if (cfg.githubOtaToken) {
           const origin = getRequestOrigin(req);
@@ -2033,7 +2042,7 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
             "expo-update-manifest.json",
             "expo-update-manifest-admin.json",
           ]).catch(() => []);
-          matched = privateCandidates.find((c) => c.manifest.runtimeVersion === runtimeVersion) ?? null;
+          matched = privateCandidates.find((c) => isCompatibleRuntime(c.manifest.runtimeVersion, runtimeVersion)) ?? null;
         }
         if (!matched) {
           const manifestUrls = [
@@ -2043,7 +2052,7 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
           for (const mUrl of manifestUrls) {
             try {
               const candidate = await fetchPublicManifest(mUrl);
-              if (candidate && candidate.manifest.runtimeVersion === runtimeVersion) {
+              if (candidate && isCompatibleRuntime(candidate.manifest.runtimeVersion, runtimeVersion)) {
                 matched = candidate;
                 break;
               }
@@ -2061,7 +2070,11 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
         }
 
         console.log(`[updates] 200 rv=${runtimeVersion.slice(0, 8)} cur=${currentId.slice(0, 8) || "none"} next=${matched.manifest.id.slice(0, 8)}`);
-        const body = Buffer.from(matched.body, "utf8");
+        const outJson =
+          matched.manifest.runtimeVersion === runtimeVersion
+            ? matched.body
+            : JSON.stringify({ ...matched.manifest, runtimeVersion });
+        const body = Buffer.from(outJson, "utf8");
         res.writeHead(200, {
           "Content-Type": "application/expo+json; charset=utf-8",
           "Content-Length": String(body.length),
