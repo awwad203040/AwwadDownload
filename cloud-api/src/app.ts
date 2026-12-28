@@ -1093,14 +1093,24 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
               });
               const signedRedirect = assetRes.headers.get("location");
               if (signedRedirect) {
-                res.writeHead(302, { Location: signedRedirect });
+                res.writeHead(302, {
+                  Location: signedRedirect,
+                  "Cache-Control": "no-store, no-cache, must-revalidate",
+                  Pragma: "no-cache",
+                  Expires: "0",
+                });
                 res.end();
                 return;
               }
             }
           }
         }
-        res.writeHead(302, { Location: `${githubReleaseLatest}/Awwad.Download.apk` });
+        res.writeHead(302, {
+          Location: `${githubReleaseLatest}/Awwad.Download.apk?t=${now()}`,
+          "Cache-Control": "no-store, no-cache, must-revalidate",
+          Pragma: "no-cache",
+          Expires: "0",
+        });
         res.end();
         return;
       }
@@ -1146,14 +1156,24 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
               });
               const signedRedirect = assetRes.headers.get("location");
               if (signedRedirect) {
-                res.writeHead(302, { Location: signedRedirect });
+                res.writeHead(302, {
+                  Location: signedRedirect,
+                  "Cache-Control": "no-store, no-cache, must-revalidate",
+                  Pragma: "no-cache",
+                  Expires: "0",
+                });
                 res.end();
                 return;
               }
             }
           }
         }
-        res.writeHead(302, { Location: `https://github.com/${cfg.repo}/releases/download/windows-pc/AwwadDownload-PC.exe` });
+        res.writeHead(302, {
+          Location: `https://github.com/${cfg.repo}/releases/download/windows-pc/AwwadDownload-PC.exe?t=${now()}`,
+          "Cache-Control": "no-store, no-cache, must-revalidate",
+          Pragma: "no-cache",
+          Expires: "0",
+        });
         res.end();
         return;
       }
