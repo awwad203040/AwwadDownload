@@ -7,12 +7,16 @@ import {
   isVideoMediaUrl,
   normalizeAppControlConfig,
   normalizeWhatsAppDigits,
+  parseKeywordsInput,
   remainingAdTimeLabel,
+  VIDEO_CATEGORY_CATALOG,
   type AdBannerItem,
   type AdminDashboardStats,
   type AppControlConfig,
   type BroadcastMessage,
   type DeviceConversation,
+  type VideoCategoryKey,
+  type VideoDownloadPolicy,
 } from "../../shared/app-control";
 import {
   BLOCKED_CONTENT_BUTTON_LABEL,
@@ -71,10 +75,11 @@ declare global {
       getAdminSession(): Promise<AdminSession | null>;
       saveAdminSession(session: AdminSession): Promise<boolean>;
       clearAdminSession(): Promise<boolean>;
-      inspectVideo(url: string): Promise<{ ok: boolean; blocked?: boolean; error?: string; video?: InspectedVideo }>;
-      downloadVideo(params: { url: string; title: string; platform: string; quality: string }): Promise<{
+      inspectVideo(url: string): Promise<{ ok: boolean; blocked?: boolean; policyBlocked?: boolean; error?: string; video?: InspectedVideo }>;
+      downloadVideo(params: { url: string; title: string; platform: string; quality: string; duration?: number | null }): Promise<{
         ok: boolean;
         blocked?: boolean;
+        policyBlocked?: boolean;
         canceled?: boolean;
         error?: string;
         item?: HistoryItem;
@@ -85,6 +90,7 @@ declare global {
         ok: boolean;
         canceled?: boolean;
         blocked?: boolean;
+        policyBlocked?: boolean;
         error?: string;
         item?: HistoryItem;
         history?: HistoryItem[];
@@ -166,6 +172,23 @@ function showBlockedCard() {
   `;
 }
 
+function showPolicyBlockedCard(reason: string) {
+  currentInspected = null;
+  el("previewSlot").style.display = "none";
+  el("downloadErrorSlot").style.display = "none";
+  el("downloadStatusSlot").style.display = "none";
+  el("primaryActionRow").style.display = "none";
+  const slot = el("blockedCardSlot");
+  slot.style.display = "block";
+  slot.innerHTML = `
+    <div class="blocked-card" style="background:#fffbeb;border-color:#fcd34d">
+      <h3 style="color:#92400e">هذا النوع من الفيديوهات غير مسموح</h3>
+      <p style="color:#78350f">${esc(reason || "تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا حسب إعدادات إدارة التطبيق.")}</p>
+      <button class="blocked-btn" disabled>التحميل غير مسموح حسب إعدادات الإدارة</button>
+    </div>
+  `;
+}
+
 function clearBlockedCard() {
   el("blockedCardSlot").style.display = "none";
   el("blockedCardSlot").innerHTML = "";
@@ -205,9 +228,19 @@ function renderPreview() {
     downloadBtn.style.display = "none";
     return;
   }
+  const vp = publicConfig.videoPolicy;
+  const allowedQualities = currentInspected.qualities.filter((q) => {
+    if (!vp?.enabled) return true;
+    if (q.isAudio && !vp.allowAudio) return false;
+    if (!q.isAudio && !vp.allowVideo) return false;
+    return true;
+  });
+  if (allowedQualities.length > 0 && !allowedQualities.some((q) => q.id === selectedQuality)) {
+    selectedQuality = allowedQualities[0].id;
+  }
   inspectBtn.style.display = "none";
-  downloadBtn.style.display = "inline-flex";
-  const selLabel = currentInspected.qualities.find((q) => q.id === selectedQuality)?.label || "أفضل جودة";
+  downloadBtn.style.display = allowedQualities.length > 0 ? "inline-flex" : "none";
+  const selLabel = allowedQualities.find((q) => q.id === selectedQuality)?.label || "أفضل جودة";
   downloadBtn.textContent = `تحميل (${selLabel})`;
   slot.style.display = "block";
   slot.innerHTML = `
@@ -220,7 +253,7 @@ function renderPreview() {
         </div>
         <strong style="font-size:14px;display:block">${esc(currentInspected.title)}</strong>
         <div class="quality-row">
-          ${currentInspected.qualities
+          ${allowedQualities
             .map(
               (q) =>
                 `<button class="q-chip ${q.id === selectedQuality ? "active" : ""}" data-q="${esc(q.id)}">${esc(q.label)}</button>`,
@@ -587,6 +620,7 @@ async function refreshAdminDashboard() {
 
   if (stateRes.ok) {
     adminConfig = normalizeAppControlConfig(await stateRes.json());
+    renderAdminVideoPolicy();
     renderAdminAds();
   }
 
@@ -594,6 +628,65 @@ async function refreshAdminDashboard() {
     const data = (await convRes.json()) as { conversations?: DeviceConversation[] };
     renderAdminConversations(Array.isArray(data.conversations) ? data.conversations : []);
   }
+}
+
+function renderAdminVideoPolicy() {
+  const vp = adminConfig?.videoPolicy || publicConfig.videoPolicy;
+  el<HTMLInputElement>("pcVpEnabled").checked = vp.enabled !== false;
+  el<HTMLSelectElement>("pcVpMode").value = vp.mode === "allowlist" ? "allowlist" : "blocklist";
+  el<HTMLInputElement>("pcVpMaxDur").value = String(vp.maxDurationMinutes || 0);
+  el<HTMLInputElement>("pcVpAllowVideo").checked = vp.allowVideo !== false;
+  el<HTMLInputElement>("pcVpAllowAudio").checked = vp.allowAudio !== false;
+  el<HTMLTextAreaElement>("pcVpBlockedKw").value = (vp.blockedKeywords || []).join("، ");
+  el<HTMLTextAreaElement>("pcVpAllowedKw").value = (vp.allowedKeywords || []).join("، ");
+  el<HTMLInputElement>("pcVpBlockMsg").value = vp.customBlockMessage || "";
+
+  const grid = el("pcVpCategoriesGrid");
+  grid.innerHTML = VIDEO_CATEGORY_CATALOG.map((cat) => {
+    const allowed = vp.categories[cat.key] !== false;
+    return `
+      <label class="list-item" style="flex-direction:row;align-items:center;justify-content:space-between;cursor:pointer;padding:9px 11px;${allowed ? "" : "background:#fff5f5;border-color:#fecaca"}">
+        <div style="display:flex;flex-direction:column;gap:2px">
+          <strong style="font-size:12.5px">${esc(cat.label)}</strong>
+          <span style="font-size:10.5px;color:${allowed ? "#0f6656" : "#b42318"};font-weight:800">${allowed ? "مسموح" : "ممنوع"}</span>
+        </div>
+        <input type="checkbox" data-vp-cat="${esc(cat.key)}" ${allowed ? "checked" : ""} />
+      </label>
+    `;
+  }).join("");
+
+  grid.querySelectorAll<HTMLInputElement>("[data-vp-cat]").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      const label = cb.closest("label");
+      const statusEl = label?.querySelector("span");
+      if (label && statusEl) {
+        label.style.background = cb.checked ? "#fcfefd" : "#fff5f5";
+        label.style.borderColor = cb.checked ? "var(--line)" : "#fecaca";
+        statusEl.textContent = cb.checked ? "مسموح" : "ممنوع";
+        statusEl.style.color = cb.checked ? "#0f6656" : "#b42318";
+      }
+    });
+  });
+}
+
+function collectAdminVideoPolicy(): VideoDownloadPolicy {
+  const categories = {} as Record<VideoCategoryKey, boolean>;
+  for (const cat of VIDEO_CATEGORY_CATALOG) {
+    const cb = document.querySelector<HTMLInputElement>(`[data-vp-cat="${cat.key}"]`);
+    categories[cat.key] = cb ? cb.checked : true;
+  }
+  const maxMin = Number.parseInt(el<HTMLInputElement>("pcVpMaxDur").value || "0", 10);
+  return {
+    enabled: el<HTMLInputElement>("pcVpEnabled").checked,
+    mode: el<HTMLSelectElement>("pcVpMode").value === "allowlist" ? "allowlist" : "blocklist",
+    allowVideo: el<HTMLInputElement>("pcVpAllowVideo").checked,
+    allowAudio: el<HTMLInputElement>("pcVpAllowAudio").checked,
+    maxDurationMinutes: Number.isFinite(maxMin) && maxMin > 0 ? Math.min(1440, maxMin) : 0,
+    categories,
+    blockedKeywords: parseKeywordsInput(el<HTMLTextAreaElement>("pcVpBlockedKw").value),
+    allowedKeywords: parseKeywordsInput(el<HTMLTextAreaElement>("pcVpAllowedKw").value),
+    customBlockMessage: el<HTMLInputElement>("pcVpBlockMsg").value.trim(),
+  };
 }
 
 function renderAdminAds() {
@@ -770,13 +863,20 @@ async function handleInspect() {
       showBlockedCard();
       return;
     }
+    if (res.policyBlocked) {
+      showPolicyBlockedCard(res.error || "تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا.");
+      return;
+    }
     if (!res.ok || !res.video) {
       setError(res.error || "تعذّر فحص الرابط.");
       setStatus("");
       return;
     }
     currentInspected = res.video;
-    selectedQuality = "best";
+    selectedQuality =
+      publicConfig.videoPolicy.enabled && !publicConfig.videoPolicy.allowVideo && publicConfig.videoPolicy.allowAudio
+        ? "audio-mp3"
+        : "best";
     setStatus("الفيديو جاهز! اختر الجودة ثم اضغط تحميل.");
     renderPreview();
   } finally {
@@ -801,9 +901,14 @@ async function handleDownload() {
       title: currentInspected.title,
       platform: currentInspected.platform,
       quality: selectedQuality,
+      duration: currentInspected.duration,
     });
     if (res.blocked) {
       showBlockedCard();
+      return;
+    }
+    if (res.policyBlocked) {
+      showPolicyBlockedCard(res.error || "تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا.");
       return;
     }
     if (!res.ok) {
@@ -897,6 +1002,10 @@ async function bootstrap() {
       showBlockedCard();
       return;
     }
+    if (res.policyBlocked) {
+      showPolicyBlockedCard(res.error || "تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا.");
+      return;
+    }
     if (!res.ok) {
       setError(res.error || "تعذّر استيراد الفيديو.");
       return;
@@ -906,6 +1015,41 @@ async function bootstrap() {
       renderHistory();
     }
     setStatus(`تم استيراد الفيديو بنجاح إلى مجلد التحميلات ✓`);
+  });
+
+  // Wire Admin Video Policy controls
+  el("pcVpAllowAllBtn").addEventListener("click", () => {
+    document.querySelectorAll<HTMLInputElement>("[data-vp-cat]").forEach((cb) => {
+      cb.checked = true;
+      cb.dispatchEvent(new Event("change"));
+    });
+  });
+  el("pcVpBlockAllBtn").addEventListener("click", () => {
+    document.querySelectorAll<HTMLInputElement>("[data-vp-cat]").forEach((cb) => {
+      cb.checked = false;
+      cb.dispatchEvent(new Event("change"));
+    });
+  });
+  el("savePcVpBtn").addEventListener("click", async () => {
+    const btn = el<HTMLButtonElement>("savePcVpBtn");
+    btn.disabled = true;
+    try {
+      const payload = collectAdminVideoPolicy();
+      const res = await adminFetch("/api/admin/video-policy", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = res ? ((await res.json().catch(() => ({}))) as { ok?: boolean; error?: string }) : null;
+      if (res?.ok && data?.ok) {
+        setAdminFeedback("تم حفظ سياسة أنواع الفيديوهات وتطبيقها فورًا على الموبايل والكمبيوتر ✓");
+        await Promise.all([refreshAdminDashboard(), fetchPublicConfigAndSync()]);
+      } else {
+        setAdminFeedback(data?.error || "تعذّر حفظ سياسة أنواع الفيديوهات.");
+      }
+    } finally {
+      btn.disabled = false;
+    }
   });
   el("updateEngineBtn").addEventListener("click", async () => {
     setStatus("جارٍ تحديث محرك yt-dlp إلى أحدث نسخة...");

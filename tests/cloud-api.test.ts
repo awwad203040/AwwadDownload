@@ -24,6 +24,26 @@ describe("cloud-api unified security, ads approval, inbox, broadcasts, devices, 
         headers: { location: "https://www.pornhub.com/video/123" },
       });
     }
+    if (url.includes("youtube.com/oembed") && url.includes("song123")) {
+      return new Response(
+        JSON.stringify({
+          title: "أغنية جديدة فيديو كليب رسمي",
+          author_name: "Music Channel",
+          thumbnail_url: "https://i.ytimg.com/vi/song123/hqdefault.jpg",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.includes("youtube.com/oembed") && url.includes("quran456")) {
+      return new Response(
+        JSON.stringify({
+          title: "تلاوة سورة يس كاملة",
+          author_name: "Quran Channel",
+          thumbnail_url: "https://i.ytimg.com/vi/quran456/hqdefault.jpg",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
     // Simulate private GitHub Release API
     if (url === "https://api.github.com/repos/awwad203040/AwwadDownload/releases/latest") {
       const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -418,5 +438,71 @@ describe("cloud-api unified security, ads approval, inbox, broadcasts, devices, 
     expect(waWinHtml).toContain('property="og:image"');
     expect(waWinHtml).toContain("/app-icon.jpg");
     expect(waWinHtml).toContain("عواد تحميل للكمبيوتر");
+  });
+
+  it("protects /api/admin/video-policy with admin JWT and enforces video types on /api/inspect", async () => {
+    // Unauthenticated call is strictly rejected
+    const unauthRes = await fetch(`${baseUrl}/api/admin/video-policy`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ categories: { music: false } }),
+    });
+    expect(unauthRes.status).toBe(401);
+
+    // Admin login
+    const loginRes = await fetch(`${baseUrl}/api/admin/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: ADMIN_EMAIL, password: ADMIN_PASS }),
+    });
+    expect(loginRes.status).toBe(200);
+    const { token } = (await loginRes.json()) as { token: string };
+
+    // Admin disallows music videos
+    const saveRes = await fetch(`${baseUrl}/api/admin/video-policy`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        enabled: true,
+        mode: "blocklist",
+        allowVideo: true,
+        allowAudio: true,
+        categories: {
+          religious: true,
+          educational: true,
+          news: true,
+          sports: true,
+          comedy: true,
+          gaming: true,
+          music: false,
+          movies: true,
+          shorts: true,
+          live: true,
+        },
+      }),
+    });
+    expect(saveRes.status).toBe(200);
+
+    // Public /api/app-config reflects updated policy immediately
+    const cfgRes = await fetch(`${baseUrl}/api/app-config`);
+    const cfgData = (await cfgRes.json()) as { videoPolicy: { categories: { music: boolean } } };
+    expect(cfgData.videoPolicy.categories.music).toBe(false);
+
+    // /api/inspect blocks music video with policyBlocked: true
+    const musicInspect = await fetch(
+      `${baseUrl}/api/inspect?url=${encodeURIComponent("https://www.youtube.com/watch?v=song123")}`,
+    );
+    const musicData = (await musicInspect.json()) as { ok: boolean; policyBlocked?: boolean; matchedCategory?: string };
+    expect(musicData.ok).toBe(false);
+    expect(musicData.policyBlocked).toBe(true);
+    expect(musicData.matchedCategory).toBe("music");
+
+    // /api/inspect still allows Quran video
+    const quranInspect = await fetch(
+      `${baseUrl}/api/inspect?url=${encodeURIComponent("https://www.youtube.com/watch?v=quran456")}`,
+    );
+    const quranData = (await quranInspect.json()) as { ok: boolean; title?: string };
+    expect(quranData.ok).toBe(true);
+    expect(quranData.title).toContain("سورة يس");
   });
 });

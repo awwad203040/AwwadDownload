@@ -1,3 +1,11 @@
+import {
+  DEFAULT_VIDEO_DOWNLOAD_POLICY,
+  normalizeVideoDownloadPolicy,
+  type VideoDownloadPolicy,
+} from "./video-policy";
+
+export * from "./video-policy";
+
 export type SupportedPlatformKey = "YouTube" | "TikTok" | "Instagram" | "Facebook" | "X";
 
 export type AdFlashStyle = "pulse" | "neon" | "ticker" | "none";
@@ -104,6 +112,7 @@ export type AppControlConfig = {
   maintenanceMode: boolean;
   maintenanceMessage: string;
   enabledPlatforms: Record<SupportedPlatformKey, boolean>;
+  videoPolicy: VideoDownloadPolicy;
   ads: AdBannerItem[];
   customItems: CustomShortcutItem[];
   updatedAt: string;
@@ -160,6 +169,7 @@ export const DEFAULT_APP_CONTROL_CONFIG: AppControlConfig = {
     Facebook: true,
     X: true,
   },
+  videoPolicy: DEFAULT_VIDEO_DOWNLOAD_POLICY,
   ads: [
     {
       id: "ad-default-promo",
@@ -504,6 +514,7 @@ export function normalizeAppControlConfig(raw: unknown): AppControlConfig {
       Facebook: rawPlatforms.Facebook !== false,
       X: rawPlatforms.X !== false,
     },
+    videoPolicy: normalizeVideoDownloadPolicy(raw.videoPolicy),
     ads,
     customItems,
     updatedAt: rawUpdatedAt || new Date().toISOString(),

@@ -422,6 +422,51 @@ export async function saveAdminControlConfig(
   return { config: normalized, syncedRemote: false };
 }
 
+export async function saveAdminVideoPolicy(
+  policy: AppControlConfig["videoPolicy"],
+): Promise<{
+  ok: boolean;
+  config?: AppControlConfig;
+  error?: string;
+  unauthorized?: boolean;
+}> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, unauthorized: true, error: "يرجى تسجيل الدخول كمسؤول أولًا." };
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const res = await fetch(`${baseUrl}/api/admin/video-policy`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(policy),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, unauthorized: true, error: "انتهت جلسة المسؤول." };
+    }
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      config?: unknown;
+      error?: string;
+    };
+    if (res.ok && data.ok && data.config) {
+      const saved = normalizeAppControlConfig(data.config);
+      await AsyncStorage.setItem(CONTROL_STORAGE_KEY, JSON.stringify(saved)).catch(() => undefined);
+      notifySyncStatus("online");
+      notify(saved);
+      void fetchRemoteAppControlConfig();
+      return { ok: true, config: saved };
+    }
+    return { ok: false, error: data.error || "تعذّر حفظ سياسة أنواع الفيديوهات." };
+  } catch {
+    notifySyncStatus("offline");
+    return { ok: false, error: "تعذّر الاتصال بالسيرفر لحفظ سياسة أنواع الفيديوهات." };
+  }
+}
+
 export async function createAdminAd(
   payload: Record<string, unknown>,
 ): Promise<{ ok: boolean; ad?: AdBannerItem; config?: AppControlConfig; error?: string; unauthorized?: boolean }> {

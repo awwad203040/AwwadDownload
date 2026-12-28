@@ -410,6 +410,43 @@
               <div id="adminFeedback" class="ok-box" style="display:none"></div>
             </div>
 
+            <!-- Admin: Video Types Policy -->
+            <div class="card">
+              <div class="row-between">
+                <strong style="font-size:15px">التحكم في أنواع الفيديوهات المسموحة والممنوعة (للموبايل والكمبيوتر)</strong>
+                <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:800;cursor:pointer">
+                  <input type="checkbox" id="pcVpEnabled" checked /> تفعيل السياسة
+                </label>
+              </div>
+              <p class="muted">أي تغيير هنا يُطبّق فورًا على تطبيق الأندرويد وبرنامج الكمبيوتر. فلتر الحماية الشرعية (منع العري والرقص والإباحية) يعمل دائمًا ولا يتعطل.</p>
+              <div class="url-row" style="align-items:center">
+                <select id="pcVpMode" class="input" style="flex:1">
+                  <option value="blocklist">منع الأنواع والكلمات المغلقة فقط (السماح بالباقي)</option>
+                  <option value="allowlist">السماح فقط بالأنواع أو الكلمات المفعّلة أدناه</option>
+                </select>
+                <input id="pcVpMaxDur" class="input" type="number" min="0" max="1440" value="0" placeholder="أقصى مدة (دقيقة)" style="max-width:170px" title="أقصى مدة للفيديو بالدقائق (0 = مفتوح)" />
+              </div>
+              <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center">
+                <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:800;cursor:pointer">
+                  <input type="checkbox" id="pcVpAllowVideo" checked /> السماح بتحميل الفيديو (MP4)
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:800;cursor:pointer">
+                  <input type="checkbox" id="pcVpAllowAudio" checked /> السماح بتحميل الصوت (MP3)
+                </label>
+                <div style="margin-right:auto;display:flex;gap:6px">
+                  <button type="button" id="pcVpAllowAllBtn" class="chip-btn">سماح للكل</button>
+                  <button type="button" id="pcVpBlockAllBtn" class="chip-btn" style="background:#feeceb;color:#b42318">منع الكل</button>
+                </div>
+              </div>
+              <div id="pcVpCategoriesGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px"></div>
+              <div class="url-row">
+                <textarea id="pcVpBlockedKw" class="input" rows="2" placeholder="كلمات ممنوعة إضافية (مثال: مهرجانات، مقالب، ريمكس)"></textarea>
+                <textarea id="pcVpAllowedKw" class="input" rows="2" placeholder="كلمات مسموحة مخصصة (مثال: قرآن، شرح، محاضرة)"></textarea>
+              </div>
+              <input id="pcVpBlockMsg" class="input" placeholder="رسالة المنع التي تظهر للمستخدم..." />
+              <button id="savePcVpBtn" class="btn btn-primary" style="align-self:flex-start">حفظ سياسة أنواع الفيديوهات وتطبيقها فورًا</button>
+            </div>
+
             <!-- Admin: Ads Management -->
             <div class="card">
               <div class="row-between">

@@ -41,6 +41,7 @@ import {
   replyAdminConversation,
   resetAdminControlConfig,
   saveAdminControlConfig,
+  saveAdminVideoPolicy,
   sendAdminBroadcast,
   subscribeRemoteSyncStatus,
   toggleAdminAdActive,
@@ -60,7 +61,9 @@ import {
   DEFAULT_ADVERTISER_WHATSAPP,
   formatDurationDaysLabel,
   normalizeWhatsAppDigits,
+  parseKeywordsInput,
   remainingAdTimeLabel,
+  VIDEO_CATEGORY_CATALOG,
   type AdBannerItem,
   type AdContentType,
   type AdFlashStyle,
@@ -72,6 +75,8 @@ import {
   type CustomShortcutItem,
   type DeviceConversation,
   type SupportedPlatformKey,
+  type VideoCategoryKey,
+  type VideoDownloadPolicy,
 } from "@/shared/app-control";
 
 const C = {
@@ -89,7 +94,7 @@ const C = {
   dangerBg: "#FEECEB",
 };
 
-type AdminTab = "ads" | "messages" | "requests" | "items" | "app";
+type AdminTab = "ads" | "policy" | "messages" | "requests" | "items" | "app";
 
 const PLATFORM_KEYS: SupportedPlatformKey[] = ["YouTube", "TikTok", "Instagram", "Facebook", "X"];
 const SHORTCUT_ICONS = [
@@ -135,6 +140,11 @@ export default function AdminPanelScreen() {
   const [bcTitle, setBcTitle] = useState("");
   const [bcBody, setBcBody] = useState("");
   const [sendingBc, setSendingBc] = useState(false);
+
+  // Video Policy form helpers
+  const [vpBlockedText, setVpBlockedText] = useState(() => getCachedAppControlConfig().videoPolicy.blockedKeywords.join("، "));
+  const [vpAllowedText, setVpAllowedText] = useState(() => getCachedAppControlConfig().videoPolicy.allowedKeywords.join("، "));
+  const [vpMaxDurText, setVpMaxDurText] = useState(() => String(getCachedAppControlConfig().videoPolicy.maxDurationMinutes || 0));
 
   const [saving, setSaving] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
@@ -204,12 +214,88 @@ export default function AdminPanelScreen() {
       handleUnauthorized();
       return;
     }
-    if (stateRes.ok && stateRes.config) setDraft(stateRes.config);
+    if (stateRes.ok && stateRes.config) {
+      setDraft(stateRes.config);
+      setVpBlockedText(stateRes.config.videoPolicy.blockedKeywords.join("، "));
+      setVpAllowedText(stateRes.config.videoPolicy.allowedKeywords.join("، "));
+      setVpMaxDurText(String(stateRes.config.videoPolicy.maxDurationMinutes || 0));
+    }
     if (statsRes.ok && statsRes.stats) setStats(statsRes.stats);
     if (subsRes.ok) setPendingSubmissions(subsRes.submissions);
     if (convRes.ok) setConversations(convRes.conversations);
     setBroadcasts(bcs);
   }, [handleUnauthorized]);
+
+  const updatePolicyDraft = (patch: Partial<VideoDownloadPolicy>) => {
+    setDraft((prev) => ({
+      ...prev,
+      videoPolicy: {
+        ...prev.videoPolicy,
+        ...patch,
+      },
+    }));
+  };
+
+  const togglePolicyCategory = (key: VideoCategoryKey) => {
+    setDraft((prev) => ({
+      ...prev,
+      videoPolicy: {
+        ...prev.videoPolicy,
+        categories: {
+          ...prev.videoPolicy.categories,
+          [key]: prev.videoPolicy.categories[key] === false,
+        },
+      },
+    }));
+  };
+
+  const setAllPolicyCategories = (allowed: boolean) => {
+    setDraft((prev) => {
+      const nextCats = { ...prev.videoPolicy.categories };
+      for (const item of VIDEO_CATEGORY_CATALOG) {
+        nextCats[item.key] = allowed;
+      }
+      return {
+        ...prev,
+        videoPolicy: {
+          ...prev.videoPolicy,
+          categories: nextCats,
+        },
+      };
+    });
+  };
+
+  const handleSaveVideoPolicy = async () => {
+    if (saving) return;
+    setSaving(true);
+    setStatusIsWarning(false);
+    const maxMin = Number.parseInt(vpMaxDurText.trim() || "0", 10);
+    const payload: VideoDownloadPolicy = {
+      ...draft.videoPolicy,
+      maxDurationMinutes: Number.isFinite(maxMin) && maxMin > 0 ? Math.min(1440, maxMin) : 0,
+      blockedKeywords: parseKeywordsInput(vpBlockedText),
+      allowedKeywords: parseKeywordsInput(vpAllowedText),
+    };
+    try {
+      const res = await saveAdminVideoPolicy(payload);
+      if (res.unauthorized) {
+        handleUnauthorized();
+        return;
+      }
+      if (res.ok && res.config) {
+        setDraft(res.config);
+        setVpBlockedText(res.config.videoPolicy.blockedKeywords.join("، "));
+        setVpAllowedText(res.config.videoPolicy.allowedKeywords.join("، "));
+        setVpMaxDurText(String(res.config.videoPolicy.maxDurationMinutes || 0));
+        setStatusMsg("تم حفظ سياسة أنواع الفيديوهات وتطبيقها فورًا على الموبايل والكمبيوتر ✓");
+      } else {
+        setStatusIsWarning(true);
+        setStatusMsg(res.error || "تعذّر حفظ سياسة أنواع الفيديوهات.");
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -831,9 +917,15 @@ export default function AdminPanelScreen() {
       </View>
 
       {/* Admin Navigation Tabs */}
-      <View style={s.tabsRow}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={{ flexGrow: 0 }}
+        contentContainerStyle={s.tabsRow}
+      >
         {[
           { key: "ads", label: "الإعلانات", icon: "bullhorn-outline" },
+          { key: "policy", label: "أنواع الفيديو", icon: "filter-variant" },
           { key: "messages", label: stats.unreadMessages > 0 ? `الرسائل (${stats.unreadMessages})` : "الرسائل", icon: "message-text-outline" },
           { key: "requests", label: pendingSubmissions.length > 0 ? `طلبات (${pendingSubmissions.length})` : "الطلبات", icon: "clipboard-check-outline" },
           { key: "items", label: "الإضافات", icon: "view-grid-plus-outline" },
@@ -847,14 +939,14 @@ export default function AdminPanelScreen() {
                 setTab(item.key as AdminTab);
                 void refreshAdminDashboard();
               }}
-              style={[s.tabBtn, active && s.tabBtnActive]}
+              style={[s.tabBtn, { flex: 0, paddingHorizontal: 11 }, active && s.tabBtnActive]}
             >
               <MaterialCommunityIcons name={item.icon as never} size={14} color={active ? C.white : C.greenDark} />
               <Text style={[s.tabText, active && s.tabTextActive]} numberOfLines={1}>{item.label}</Text>
             </Pressable>
           );
         })}
-      </View>
+      </ScrollView>
 
       {!!statusMsg && (
         <View style={[s.statusPill, statusIsWarning && s.statusPillWarning]}>
@@ -868,6 +960,182 @@ export default function AdminPanelScreen() {
       )}
 
       <ScrollView contentContainerStyle={s.page} showsVerticalScrollIndicator={false}>
+        {/* TAB: VIDEO TYPES POLICY */}
+        {tab === "policy" && (
+          <>
+            <View style={s.card}>
+              <View style={s.rowBetween}>
+                <Text style={s.cardTitle}>التحكم في أنواع الفيديوهات</Text>
+                <Switch
+                  value={draft.videoPolicy.enabled}
+                  onValueChange={(v) => updatePolicyDraft({ enabled: v })}
+                  trackColor={{ false: "#D2DDD7", true: "#86D2BE" }}
+                  thumbColor={draft.videoPolicy.enabled ? C.green : "#F4F6F5"}
+                />
+              </View>
+              <Text style={s.mutedNote}>
+                تحكّم فيما يُسمح أو يُمنع تحميله فورًا على تطبيق الموبايل وبرنامج الكمبيوتر معًا. فلتر الحماية الشرعية يعمل تلقائيًا دائمًا ولا يمكن تعطيله.
+              </Text>
+
+              <Text style={s.fieldLabel}>طريقة التطبيق</Text>
+              <View style={s.actionRow}>
+                <Pressable
+                  onPress={() => updatePolicyDraft({ mode: "blocklist" })}
+                  style={[
+                    s.editBtn,
+                    draft.videoPolicy.mode === "blocklist" && { backgroundColor: C.green, borderColor: C.green },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      s.editBtnText,
+                      draft.videoPolicy.mode === "blocklist" && { color: C.white },
+                    ]}
+                  >
+                    منع الأنواع المغلقة فقط
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => updatePolicyDraft({ mode: "allowlist" })}
+                  style={[
+                    s.editBtn,
+                    draft.videoPolicy.mode === "allowlist" && { backgroundColor: C.green, borderColor: C.green },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      s.editBtnText,
+                      draft.videoPolicy.mode === "allowlist" && { color: C.white },
+                    ]}
+                  >
+                    السماح فقط بالمفعّل
+                  </Text>
+                </Pressable>
+              </View>
+
+              <View style={s.rowBetween}>
+                <Text style={s.switchLabel}>السماح بتحميل الفيديو (MP4)</Text>
+                <Switch
+                  value={draft.videoPolicy.allowVideo}
+                  onValueChange={(v) => updatePolicyDraft({ allowVideo: v })}
+                  trackColor={{ false: "#D2DDD7", true: "#86D2BE" }}
+                  thumbColor={draft.videoPolicy.allowVideo ? C.green : "#F4F6F5"}
+                />
+              </View>
+
+              <View style={s.rowBetween}>
+                <Text style={s.switchLabel}>السماح بتحميل الصوت (MP3)</Text>
+                <Switch
+                  value={draft.videoPolicy.allowAudio}
+                  onValueChange={(v) => updatePolicyDraft({ allowAudio: v })}
+                  trackColor={{ false: "#D2DDD7", true: "#86D2BE" }}
+                  thumbColor={draft.videoPolicy.allowAudio ? C.green : "#F4F6F5"}
+                />
+              </View>
+
+              <Text style={s.fieldLabel}>أقصى مدة للفيديو بالدقائق (0 = بدون حد)</Text>
+              <TextInput
+                value={vpMaxDurText}
+                onChangeText={setVpMaxDurText}
+                keyboardType="number-pad"
+                placeholder="0"
+                style={s.input}
+                textAlign="right"
+              />
+            </View>
+
+            <View style={s.card}>
+              <View style={s.rowBetween}>
+                <Text style={s.cardTitle}>تصنيفات الفيديوهات</Text>
+                <View style={{ flexDirection: "row-reverse", gap: 6 }}>
+                  <Pressable onPress={() => setAllPolicyCategories(true)} style={[s.editBtn, { flex: 0, paddingHorizontal: 10 }]}>
+                    <Text style={s.editBtnText}>سماح للكل</Text>
+                  </Pressable>
+                  <Pressable onPress={() => setAllPolicyCategories(false)} style={[s.delBtn, { flex: 0, paddingHorizontal: 10 }]}>
+                    <Text style={s.delBtnText}>منع الكل</Text>
+                  </Pressable>
+                </View>
+              </View>
+
+              {VIDEO_CATEGORY_CATALOG.map((cat) => {
+                const allowed = draft.videoPolicy.categories[cat.key] !== false;
+                return (
+                  <View key={cat.key} style={[s.itemCard, !allowed && { backgroundColor: "#FFF5F5", borderColor: "#FECACA" }]}>
+                    <View style={s.rowBetween}>
+                      <View style={{ flexDirection: "row-reverse", alignItems: "center", gap: 7, flex: 1 }}>
+                        <MaterialCommunityIcons
+                          name={cat.icon as never}
+                          size={18}
+                          color={allowed ? C.greenDark : C.danger}
+                        />
+                        <View style={{ flex: 1 }}>
+                          <Text style={s.itemTitle}>{cat.label}</Text>
+                          <Text style={s.itemSub}>{cat.description}</Text>
+                        </View>
+                      </View>
+                      <View style={{ alignItems: "center", gap: 2 }}>
+                        <Switch
+                          value={allowed}
+                          onValueChange={() => togglePolicyCategory(cat.key)}
+                          trackColor={{ false: "#FCA5A5", true: "#86D2BE" }}
+                          thumbColor={allowed ? C.green : C.danger}
+                        />
+                        <Text style={{ fontSize: 10, fontWeight: "800", color: allowed ? C.greenDark : C.danger }}>
+                          {allowed ? "مسموح" : "ممنوع"}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+
+            <View style={s.card}>
+              <Text style={s.cardTitle}>كلمات مفتاحية ورسالة المنع</Text>
+              <Text style={s.fieldLabel}>كلمات ممنوعة إضافية (مفصولة بفاصلة أو سطر جديد)</Text>
+              <TextInput
+                value={vpBlockedText}
+                onChangeText={setVpBlockedText}
+                placeholder="مثال: مهرجانات، مقالب، مسلسل..."
+                placeholderTextColor="#8B9B97"
+                style={[s.input, { minHeight: 58, textAlignVertical: "top" }]}
+                multiline
+                textAlign="right"
+              />
+              <Text style={s.fieldLabel}>كلمات مسموحة مخصصة (اختياري)</Text>
+              <TextInput
+                value={vpAllowedText}
+                onChangeText={setVpAllowedText}
+                placeholder="مثال: قرآن، شرح، محاضرة، درس..."
+                placeholderTextColor="#8B9B97"
+                style={[s.input, { minHeight: 58, textAlignVertical: "top" }]}
+                multiline
+                textAlign="right"
+              />
+              <Text style={s.fieldLabel}>رسالة المنع التي تظهر للمستخدم</Text>
+              <TextInput
+                value={draft.videoPolicy.customBlockMessage}
+                onChangeText={(v) => updatePolicyDraft({ customBlockMessage: v })}
+                placeholder="تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا..."
+                placeholderTextColor="#8B9B97"
+                style={s.input}
+                textAlign="right"
+              />
+
+              <Pressable
+                disabled={saving}
+                onPress={() => void handleSaveVideoPolicy()}
+                style={[s.addBtn, saving && { opacity: 0.6 }]}
+              >
+                <MaterialCommunityIcons name="shield-check-outline" size={19} color={C.white} />
+                <Text style={s.addBtnText}>
+                  {saving ? "جارٍ الحفظ والتطبيق..." : "حفظ سياسة الفيديوهات وتطبيقها فورًا"}
+                </Text>
+              </Pressable>
+            </View>
+          </>
+        )}
+
         {/* TAB 1: ADS MANAGEMENT (Pending -> Approve & Publish -> Active/Disabled/Expired) */}
         {tab === "ads" && (
           <>

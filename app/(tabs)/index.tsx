@@ -62,6 +62,7 @@ import {
   INAPPROPRIATE_CONTENT_MESSAGE,
   isContentSafetyBlockedError,
 } from "@/shared/content-safety";
+import { evaluateVideoPolicy, isVideoPolicyBlockedError } from "@/shared/video-policy";
 
 const C = {
   ink: "#152F35",
@@ -136,6 +137,7 @@ export default function HomeScreen() {
   const [otaDownloading, setOtaDownloading] = useState(false);
   const [otaReady, setOtaReady] = useState(false);
   const [blockedContent, setBlockedContent] = useState(false);
+  const [policyBlockedReason, setPolicyBlockedReason] = useState("");
 
   const lastHandledExternalUrl = useRef("");
   const operationLock = useRef(false);
@@ -265,6 +267,26 @@ export default function HomeScreen() {
       return;
     }
 
+    const isAudio = isAudioQuality(quality);
+    const dlPolicy = evaluateVideoPolicy(
+      {
+        url: sourceUrl,
+        resolvedUrl: video.resolvedUrl || sourceUrl,
+        title: video.title,
+        uploader: video.uploader,
+        duration: video.duration,
+        requestedFormat: isAudio ? "audio" : "video",
+        stage: "full",
+      },
+      controlConfig.videoPolicy,
+    );
+    if (!dlPolicy.allowed) {
+      setPolicyBlockedReason(dlPolicy.reason || "تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا.");
+      setErrorText(dlPolicy.reason || "تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا.");
+      setStatusText("");
+      return;
+    }
+
     const directory = FileSystem.documentDirectory;
     if (!directory) {
       setErrorText("تعذّر الوصول إلى مساحة التخزين الداخلية للتطبيق.");
@@ -278,10 +300,10 @@ export default function HomeScreen() {
     setDownloading(true);
     setProgress(2);
     setErrorText("");
+    setPolicyBlockedReason("");
     setStatusText("يجري تحميل الفيديو على جهازك…");
 
     const recordId = processId;
-    const isAudio = isAudioQuality(quality);
     const initialRecord: DownloadRecord = {
       id: recordId,
       title: video.title,
@@ -343,7 +365,7 @@ export default function HomeScreen() {
       setBusy(false);
       setDownloading(false);
     }
-  }, [nativeAvailable, saveToGallery]);
+  }, [controlConfig.videoPolicy, nativeAvailable, saveToGallery]);
 
   const inspectUrl = useCallback(async (rawInput: string, autoStartIfEnabled = false, shareTitle = "") => {
     const extracted = extractUrlFromText(rawInput) || rawInput.trim();
@@ -362,7 +384,28 @@ export default function HomeScreen() {
       setInspected(null);
       setDirectFile(null);
       setBlockedContent(true);
+      setPolicyBlockedReason("");
       setErrorText(INAPPROPRIATE_CONTENT_MESSAGE);
+      setStatusText("");
+      return;
+    }
+
+    const initialPolicy = evaluateVideoPolicy(
+      {
+        url: extracted,
+        shareText: rawInput,
+        title: shareTitle,
+        stage: shareTitle ? "full" : "url_only",
+      },
+      controlConfig.videoPolicy,
+    );
+    if (!initialPolicy.allowed) {
+      setUrl(extracted);
+      setInspected(null);
+      setDirectFile(null);
+      setBlockedContent(false);
+      setPolicyBlockedReason(initialPolicy.reason || "تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا.");
+      setErrorText(initialPolicy.reason || "تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا.");
       setStatusText("");
       return;
     }
@@ -370,6 +413,7 @@ export default function HomeScreen() {
     const platform = classifyVideoUrl(extracted);
     if (!platform) {
       setBlockedContent(false);
+      setPolicyBlockedReason("");
       setErrorText("أدخل رابط HTTPS صالحًا من YouTube أو TikTok أو Instagram أو Facebook أو X أو أي منصة فيديو.");
       setStatusText("");
       return;
@@ -380,7 +424,20 @@ export default function HomeScreen() {
       controlConfig.enabledPlatforms[platform] === false
     ) {
       setBlockedContent(false);
+      setPolicyBlockedReason("");
       setErrorText(`تم إيقاف التحميل من ${platform} مؤقتًا بواسطة إدارة التطبيق.`);
+      setStatusText("");
+      return;
+    }
+
+    if (controlConfig.videoPolicy.enabled && !controlConfig.videoPolicy.allowVideo && !controlConfig.videoPolicy.allowAudio) {
+      setUrl(extracted);
+      setInspected(null);
+      setDirectFile(null);
+      setBlockedContent(false);
+      const msg = "تم إيقاف التحميل مؤقتًا من إدارة التطبيق.";
+      setPolicyBlockedReason(msg);
+      setErrorText(msg);
       setStatusText("");
       return;
     }
@@ -388,11 +445,27 @@ export default function HomeScreen() {
     setUrl(extracted);
     setErrorText("");
     setBlockedContent(false);
+    setPolicyBlockedReason("");
     setInspected(null);
     setDirectFile(null);
 
     const direct = classifyDirectFileUrl(extracted);
     if (direct.ok) {
+      const directPolicy = evaluateVideoPolicy(
+        {
+          url: extracted,
+          title: direct.info.title,
+          filename: direct.info.title,
+          requestedFormat: "video",
+          stage: "full",
+        },
+        controlConfig.videoPolicy,
+      );
+      if (!directPolicy.allowed) {
+        setPolicyBlockedReason(directPolicy.reason || "تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا.");
+        setErrorText(directPolicy.reason || "تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا.");
+        return;
+      }
       setDirectFile(direct.info);
       setStatusText("تم التعرّف على رابط ملف فيديو مباشر. اضغط «تنزيل الملف المباشر» للحفظ.");
       return;
@@ -410,16 +483,20 @@ export default function HomeScreen() {
     setStatusText(`يجري تجهيز رابط ${platform} بسرعة وفحص ملاءمته…`);
 
     try {
-      const video = await inspectSocialVideoFast(extracted);
+      const video = await inspectSocialVideoFast(extracted, controlConfig.videoPolicy);
+      const defaultQ: QualityId =
+        controlConfig.videoPolicy.enabled && !controlConfig.videoPolicy.allowVideo && controlConfig.videoPolicy.allowAudio
+          ? "audio-mp3"
+          : "best";
       setInspected(video);
-      setSelectedQuality("best");
+      setSelectedQuality(defaultQ);
       setStatusText("جاهز للتحميل فورًا! اختر الجودة ثم اضغط «تحميل».");
       operationLock.current = false;
       setBusy(false);
       setInspecting(false);
 
       if (autoStartIfEnabled && autoDownloadOnShare) {
-        void startSocialDownload(video, "best", video.resolvedUrl || extracted);
+        void startSocialDownload(video, defaultQ, video.resolvedUrl || extracted);
       }
     } catch (error) {
       operationLock.current = false;
@@ -429,11 +506,17 @@ export default function HomeScreen() {
         setInspected(null);
         setDirectFile(null);
         setBlockedContent(true);
+        setPolicyBlockedReason("");
+      } else if (isVideoPolicyBlockedError(error)) {
+        setInspected(null);
+        setDirectFile(null);
+        setBlockedContent(false);
+        setPolicyBlockedReason(error.message);
       }
       setErrorText(error instanceof Error ? error.message : "تعذّر فحص الرابط. تأكد أن الفيديو عام ثم حاول مجددًا.");
       setStatusText("");
     }
-  }, [autoDownloadOnShare, controlConfig.enabledPlatforms, nativeAvailable, startSocialDownload]);
+  }, [autoDownloadOnShare, controlConfig.enabledPlatforms, controlConfig.videoPolicy, nativeAvailable, startSocialDownload]);
 
   const handleDeepInspect = useCallback(async () => {
     const targetUrl = inspected?.resolvedUrl || url.trim();
@@ -443,9 +526,10 @@ export default function HomeScreen() {
     setInspecting(true);
     setErrorText("");
     setBlockedContent(false);
+    setPolicyBlockedReason("");
     setStatusText("يجري فحص جميع الجودات الدقيقة من المحرك المحلي…");
     try {
-      const detailed = await inspectSocialVideo(targetUrl);
+      const detailed = await inspectSocialVideo(targetUrl, controlConfig.videoPolicy);
       setInspected(detailed);
       setStatusText("تم تحديث جميع الجودات المتاحة للفيديو!");
     } catch (error) {
@@ -453,6 +537,12 @@ export default function HomeScreen() {
         setInspected(null);
         setDirectFile(null);
         setBlockedContent(true);
+        setPolicyBlockedReason("");
+      } else if (isVideoPolicyBlockedError(error)) {
+        setInspected(null);
+        setDirectFile(null);
+        setBlockedContent(false);
+        setPolicyBlockedReason(error.message);
       }
       setErrorText(error instanceof Error ? error.message : "تعذّر فحص الجودات الدقيقة.");
       setStatusText("");
@@ -461,7 +551,7 @@ export default function HomeScreen() {
       setBusy(false);
       setInspecting(false);
     }
-  }, [inspected?.resolvedUrl, nativeAvailable, url]);
+  }, [controlConfig.videoPolicy, inspected?.resolvedUrl, nativeAvailable, url]);
 
   useEffect(() => {
     if (!hasShareIntent) return;
@@ -616,7 +706,12 @@ export default function HomeScreen() {
         setStatusText("");
         return;
       }
-      const imported = await copyVideoIntoApp({ uri: asset.uri, name: asset.name, mimeType: asset.mimeType, size: asset.size }, FileSystem);
+      const imported = await copyVideoIntoApp(
+        { uri: asset.uri, name: asset.name, mimeType: asset.mimeType, size: asset.size },
+        FileSystem,
+        undefined,
+        controlConfig.videoPolicy,
+      );
       targetUri = imported.uri;
 
       const galleryResult = await saveVideoToGalleryIfRequested(targetUri, saveToGallery, MediaLibrary);
@@ -639,6 +734,9 @@ export default function HomeScreen() {
     } catch (error) {
       if (createdMediaAssetId) await MediaLibrary.deleteAssetsAsync([createdMediaAssetId]).catch(() => undefined);
       if (targetUri) await FileSystem.deleteAsync(targetUri, { idempotent: true }).catch(() => undefined);
+      if (isVideoPolicyBlockedError(error)) {
+        setPolicyBlockedReason(error.message);
+      }
       if (isContentSafetyBlockedError(error)) {
         setInspected(null);
         setDirectFile(null);
@@ -652,7 +750,7 @@ export default function HomeScreen() {
       operationLock.current = false;
       setBusy(false);
     }
-  }, [saveToGallery]);
+  }, [controlConfig.videoPolicy, saveToGallery]);
 
   const handleUpdateEngine = useCallback(async () => {
     if (updatingEngine || busy) return;
@@ -890,28 +988,35 @@ export default function HomeScreen() {
                 </View>
 
                 <View style={s.qualityGrid}>
-                  {inspected.qualities.map((q) => {
-                    const active = selectedQuality === q.id;
-                    return (
-                      <Pressable
-                        key={q.id}
-                        disabled={busy}
-                        onPress={() => setSelectedQuality(q.id)}
-                        style={[s.qualityChip, active && s.qualityChipActive]}
-                      >
-                        {q.isAudio && (
-                          <MaterialCommunityIcons
-                            name="music-note"
-                            size={12}
-                            color={active ? C.white : C.greenDark}
-                          />
-                        )}
-                        <Text style={[s.qualityChipText, active && s.qualityChipTextActive]}>
-                          {q.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
+                  {inspected.qualities
+                    .filter((q) => {
+                      if (!controlConfig.videoPolicy.enabled) return true;
+                      if (q.isAudio && !controlConfig.videoPolicy.allowAudio) return false;
+                      if (!q.isAudio && !controlConfig.videoPolicy.allowVideo) return false;
+                      return true;
+                    })
+                    .map((q) => {
+                      const active = selectedQuality === q.id;
+                      return (
+                        <Pressable
+                          key={q.id}
+                          disabled={busy}
+                          onPress={() => setSelectedQuality(q.id)}
+                          style={[s.qualityChip, active && s.qualityChipActive]}
+                        >
+                          {q.isAudio && (
+                            <MaterialCommunityIcons
+                              name="music-note"
+                              size={12}
+                              color={active ? C.white : C.greenDark}
+                            />
+                          )}
+                          <Text style={[s.qualityChipText, active && s.qualityChipTextActive]}>
+                            {q.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
                   {inspected.fastPreview && nativeAvailable && (
                     <Pressable
                       disabled={busy}
@@ -947,6 +1052,18 @@ export default function HomeScreen() {
                 <Pressable disabled style={s.blockedDisabledBtn}>
                   <MaterialCommunityIcons name="cancel" size={18} color="#9CA3AF" />
                   <Text style={s.blockedDisabledBtnText}>{BLOCKED_CONTENT_BUTTON_LABEL}</Text>
+                </Pressable>
+              </View>
+            ) : policyBlockedReason ? (
+              <View style={s.blockedCard}>
+                <View style={s.blockedHeader}>
+                  <MaterialCommunityIcons name="block-helper" size={20} color="#B45309" />
+                  <Text style={[s.blockedTitle, { color: "#92400E" }]}>هذا النوع من الفيديوهات غير مسموح</Text>
+                </View>
+                <Text style={[s.blockedMessage, { color: "#78350F" }]}>{policyBlockedReason}</Text>
+                <Pressable disabled style={s.blockedDisabledBtn}>
+                  <MaterialCommunityIcons name="cancel" size={18} color="#9CA3AF" />
+                  <Text style={s.blockedDisabledBtnText}>التحميل غير مسموح حسب إعدادات الإدارة</Text>
                 </Pressable>
               </View>
             ) : (

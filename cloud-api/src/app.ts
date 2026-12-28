@@ -6,8 +6,10 @@ import {
   clampDurationDays,
   computeExpiresAtIso,
   DEFAULT_APP_CONTROL_CONFIG,
+  evaluateVideoPolicy,
   isAdCurrentlyVisible,
   normalizeAppControlConfig,
+  normalizeVideoDownloadPolicy,
   sanitizeAdBanner,
   sanitizeAdSubmission,
   type AdBannerItem,
@@ -94,6 +96,11 @@ type FastInspectResult = {
   ok: boolean;
   blocked?: boolean;
   blockReason?: string;
+  policyBlocked?: boolean;
+  policyReason?: string;
+  policyType?: string;
+  matchedCategory?: string;
+  matchedCategoryLabel?: string;
   title?: string;
   description?: string;
   duration?: number | null;
@@ -391,6 +398,7 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
       configJson: { stringValue: JSON.stringify(clean) },
       updatedAt: { stringValue: clean.updatedAt },
     });
+    inspectCache.clear();
     return clean;
   }
 
@@ -1165,6 +1173,35 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
       if (pathname === "/api/inspect" && method === "GET") {
         const targetUrl = (reqUrl.searchParams.get("url") || "").trim();
         const result = await fastInspectSocialUrl(targetUrl);
+        if (!result.blocked) {
+          const config = await getConfigState();
+          const hasMetadata = Boolean(result.title || result.description || result.uploader);
+          const policyCheck = evaluateVideoPolicy(
+            {
+              url: targetUrl,
+              resolvedUrl: result.resolvedUrl || targetUrl,
+              title: result.title,
+              description: result.description,
+              uploader: result.uploader,
+              duration: result.duration,
+              stage: hasMetadata ? "full" : "url_only",
+            },
+            config.videoPolicy,
+          );
+          if (!policyCheck.allowed) {
+            sendJson(res, 200, {
+              ok: false,
+              policyBlocked: true,
+              policyReason: policyCheck.reason,
+              policyType: policyCheck.policyType,
+              matchedCategory: policyCheck.matchedCategory,
+              matchedCategoryLabel: policyCheck.matchedCategoryLabel,
+              platform: result.platform,
+              resolvedUrl: result.resolvedUrl || targetUrl,
+            });
+            return;
+          }
+        }
         sendJson(res, 200, result);
         return;
       }
@@ -1457,6 +1494,18 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
           const body = await readJsonBody(req);
           const saved = await saveConfigState(normalizeAppControlConfig(body));
           sendJson(res, 200, saved);
+          return;
+        }
+
+        if (pathname === "/api/admin/video-policy" && method === "PUT") {
+          const body = await readJsonBody(req);
+          const config = await getConfigState();
+          const nextPolicy = normalizeVideoDownloadPolicy(body);
+          const saved = await saveConfigState({
+            ...config,
+            videoPolicy: nextPolicy,
+          });
+          sendJson(res, 200, { ok: true, videoPolicy: saved.videoPolicy, config: saved });
           return;
         }
 

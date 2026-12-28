@@ -8,8 +8,36 @@ import {
   ContentSafetyBlockedError,
   INAPPROPRIATE_CONTENT_MESSAGE,
 } from "../../shared/content-safety";
+import {
+  DEFAULT_APP_CONTROL_CONFIG,
+  evaluateVideoPolicy,
+  normalizeAppControlConfig,
+  type AppControlConfig,
+} from "../../shared/app-control";
 
 const API_BASE_URL = "https://awwad-download-api-546679920648.europe-west2.run.app";
+
+let cachedRemoteConfig: AppControlConfig = DEFAULT_APP_CONTROL_CONFIG;
+let cachedRemoteConfigAt = 0;
+
+async function getLiveControlConfig(force = false): Promise<AppControlConfig> {
+  if (!force && Date.now() - cachedRemoteConfigAt < 15_000) {
+    return cachedRemoteConfig;
+  }
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/app-config?_t=${Date.now()}`, {
+      headers: { Accept: "application/json", "Cache-Control": "no-cache" },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (res.ok) {
+      cachedRemoteConfig = normalizeAppControlConfig(await res.json());
+      cachedRemoteConfigAt = Date.now();
+    }
+  } catch {
+    // Keep last known policy when offline
+  }
+  return cachedRemoteConfig;
+}
 
 type DownloadHistoryItem = {
   id: string;
@@ -386,6 +414,36 @@ ipcMain.handle("video:inspect", async (_e, rawUrl: string) => {
     return { ok: false, blocked: true, error: INAPPROPRIATE_CONTENT_MESSAGE };
   }
 
+  const liveConfig = await getLiveControlConfig();
+  const initialPlatform = classifyPlatform(url);
+  if (
+    (initialPlatform === "YouTube" ||
+      initialPlatform === "TikTok" ||
+      initialPlatform === "Instagram" ||
+      initialPlatform === "Facebook" ||
+      initialPlatform === "X") &&
+    liveConfig.enabledPlatforms[initialPlatform] === false
+  ) {
+    return {
+      ok: false,
+      policyBlocked: true,
+      error: `تم إيقاف التحميل من ${initialPlatform} مؤقتًا بواسطة إدارة التطبيق.`,
+    };
+  }
+
+  if (liveConfig.videoPolicy.enabled && !liveConfig.videoPolicy.allowVideo && !liveConfig.videoPolicy.allowAudio) {
+    return {
+      ok: false,
+      policyBlocked: true,
+      error: "تم إيقاف التحميل مؤقتًا من إدارة التطبيق.",
+    };
+  }
+
+  const urlPolicy = evaluateVideoPolicy({ url, stage: "url_only" }, liveConfig.videoPolicy);
+  if (!urlPolicy.allowed) {
+    return { ok: false, policyBlocked: true, error: urlPolicy.reason };
+  }
+
   // Fast cloud preview + redirect destination safety screening
   try {
     const cloudRes = await fetch(`${API_BASE_URL}/api/inspect?url=${encodeURIComponent(url)}`, {
@@ -396,6 +454,8 @@ ipcMain.handle("video:inspect", async (_e, rawUrl: string) => {
         ok?: boolean;
         blocked?: boolean;
         blockReason?: string;
+        policyBlocked?: boolean;
+        policyReason?: string;
         title?: string;
         description?: string;
         duration?: number | null;
@@ -411,6 +471,9 @@ ipcMain.handle("video:inspect", async (_e, rawUrl: string) => {
       if (data.blocked) {
         return { ok: false, blocked: true, error: data.blockReason || INAPPROPRIATE_CONTENT_MESSAGE };
       }
+      if (data.policyBlocked) {
+        return { ok: false, policyBlocked: true, error: data.policyReason || "تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا." };
+      }
       const metaSafety = checkContentSafety({
         url,
         resolvedUrl: data.resolvedUrl,
@@ -423,6 +486,21 @@ ipcMain.handle("video:inspect", async (_e, rawUrl: string) => {
       });
       if (metaSafety.blocked) {
         return { ok: false, blocked: true, error: INAPPROPRIATE_CONTENT_MESSAGE };
+      }
+      const metaPolicy = evaluateVideoPolicy(
+        {
+          url,
+          resolvedUrl: data.resolvedUrl,
+          title: data.title,
+          description: data.description,
+          uploader: data.uploader,
+          duration: data.duration ?? null,
+          stage: data.title || data.description || data.uploader ? "full" : "url_only",
+        },
+        liveConfig.videoPolicy,
+      );
+      if (!metaPolicy.allowed) {
+        return { ok: false, policyBlocked: true, error: metaPolicy.reason };
       }
       if (data.ok && data.title) {
         return {
@@ -465,6 +543,7 @@ ipcMain.handle("video:inspect", async (_e, rawUrl: string) => {
       uploader?: string;
       thumbnail?: string;
       duration?: number;
+      is_live?: boolean;
       webpage_url?: string;
       age_limit?: number;
       formats?: Array<{ height?: number }>;
@@ -479,6 +558,22 @@ ipcMain.handle("video:inspect", async (_e, rawUrl: string) => {
     });
     if (localSafety.blocked) {
       return { ok: false, blocked: true, error: INAPPROPRIATE_CONTENT_MESSAGE };
+    }
+    const localPolicy = evaluateVideoPolicy(
+      {
+        url,
+        resolvedUrl: info.webpage_url,
+        title: info.title,
+        description: info.description,
+        uploader: info.uploader,
+        duration: typeof info.duration === "number" ? info.duration : null,
+        isLive: info.is_live === true,
+        stage: "full",
+      },
+      liveConfig.videoPolicy,
+    );
+    if (!localPolicy.allowed) {
+      return { ok: false, policyBlocked: true, error: localPolicy.reason };
     }
     const heights = Array.isArray(info.formats)
       ? info.formats.map((f) => Number(f.height || 0)).filter((n) => n > 0)
@@ -507,7 +602,7 @@ ipcMain.handle(
   "video:download",
   async (
     _e,
-    params: { url: string; title: string; platform: string; quality: string },
+    params: { url: string; title: string; platform: string; quality: string; duration?: number | null },
   ) => {
     if (activeDownloadProc) {
       return { ok: false, error: "يوجد تحميل جارٍ بالفعل؛ انتظر انتهاءه أو ألغِه أولًا." };
@@ -516,6 +611,22 @@ ipcMain.handle(
     const safety = checkContentSafety({ url: params.url, title: params.title });
     if (safety.blocked) {
       return { ok: false, blocked: true, error: INAPPROPRIATE_CONTENT_MESSAGE };
+    }
+
+    const liveConfig = await getLiveControlConfig();
+    const isAudio = params.quality.startsWith("audio-");
+    const dlPolicy = evaluateVideoPolicy(
+      {
+        url: params.url,
+        title: params.title,
+        duration: params.duration ?? null,
+        requestedFormat: isAudio ? "audio" : "video",
+        stage: "full",
+      },
+      liveConfig.videoPolicy,
+    );
+    if (!dlPolicy.allowed) {
+      return { ok: false, policyBlocked: true, error: dlPolicy.reason };
     }
 
     const settings = readLocalSettings();
@@ -652,6 +763,15 @@ ipcMain.handle("video:importLocal", async () => {
   if (safety.blocked) {
     const err = new ContentSafetyBlockedError(safety.reason, safety.category);
     return { ok: false, blocked: true, error: err.message };
+  }
+
+  const liveConfig = await getLiveControlConfig();
+  const importPolicy = evaluateVideoPolicy(
+    { filename, url: sourcePath, requestedFormat: "video", stage: "full" },
+    liveConfig.videoPolicy,
+  );
+  if (!importPolicy.allowed) {
+    return { ok: false, policyBlocked: true, error: importPolicy.reason };
   }
 
   const settings = readLocalSettings();

@@ -4,6 +4,12 @@ import {
   ContentSafetyBlockedError,
   INAPPROPRIATE_CONTENT_MESSAGE,
 } from "../shared/content-safety";
+import {
+  evaluateVideoPolicy,
+  VideoPolicyBlockedError,
+  type VideoCategoryKey,
+  type VideoDownloadPolicy,
+} from "../shared/video-policy";
 import { classifyVideoUrl, type VideoPlatform } from "./share-url";
 
 const LIVE_CONTROL_API_BASE_URL =
@@ -128,6 +134,10 @@ type FastPreviewPayload = Partial<InspectedVideo> & {
   description?: string;
   blocked?: boolean;
   blockReason?: string;
+  policyBlocked?: boolean;
+  policyReason?: string;
+  matchedCategory?: VideoCategoryKey;
+  matchedCategoryLabel?: string;
   possiblySensitive?: boolean | null;
   ageRestricted?: boolean | null;
   isFamilyFriendly?: boolean | null;
@@ -241,6 +251,10 @@ async function fetchFastPreviewViaCloud(url: string): Promise<FastPreviewPayload
     ok?: boolean;
     blocked?: boolean;
     blockReason?: string;
+    policyBlocked?: boolean;
+    policyReason?: string;
+    matchedCategory?: VideoCategoryKey;
+    matchedCategoryLabel?: string;
     title?: string;
     description?: string;
     duration?: number | null;
@@ -258,6 +272,15 @@ async function fetchFastPreviewViaCloud(url: string): Promise<FastPreviewPayload
     return {
       blocked: true,
       blockReason: data.blockReason || INAPPROPRIATE_CONTENT_MESSAGE,
+      resolvedUrl: data.resolvedUrl || url,
+    };
+  }
+  if (data.policyBlocked) {
+    return {
+      policyBlocked: true,
+      policyReason: data.policyReason,
+      matchedCategory: data.matchedCategory,
+      matchedCategoryLabel: data.matchedCategoryLabel,
       resolvedUrl: data.resolvedUrl || url,
     };
   }
@@ -306,10 +329,13 @@ function firstNonNull<T>(promises: Array<Promise<T | null>>): Promise<T | null> 
 /**
  * Ultra-fast preview inspection (< 1s typical) that races direct platform
  * oEmbed/JSON APIs against Google Cloud Run `/api/inspect`, screens URL and
- * metadata for sexually explicit / nudity / child-unsafe content, and never
- * stalls on Python/yt-dlp cold start.
+ * metadata for sexually explicit / nudity / child-unsafe content, enforces
+ * the admin's video-type policy, and never stalls on Python/yt-dlp cold start.
  */
-export async function inspectSocialVideoFast(rawUrl: string): Promise<InspectedVideo> {
+export async function inspectSocialVideoFast(
+  rawUrl: string,
+  videoPolicy?: VideoDownloadPolicy,
+): Promise<InspectedVideo> {
   const url = rawUrl.trim();
   const initialPlatform = classifyVideoUrl(url);
   if (!initialPlatform) {
@@ -323,11 +349,36 @@ export async function inspectSocialVideoFast(rawUrl: string): Promise<InspectedV
     throw new ContentSafetyBlockedError(urlSafety.reason, urlSafety.category);
   }
 
+  if (videoPolicy) {
+    const urlPolicy = evaluateVideoPolicy({ url, stage: "url_only" }, videoPolicy);
+    if (!urlPolicy.allowed) {
+      throw new VideoPolicyBlockedError(urlPolicy.reason, urlPolicy);
+    }
+  }
+
   const cached = getCachedInspection(url);
   if (cached?.blocked) {
     throw new ContentSafetyBlockedError(cached.reason || INAPPROPRIATE_CONTENT_MESSAGE);
   }
-  if (cached?.video) return cached.video;
+  if (cached?.video) {
+    if (videoPolicy) {
+      const cachedPolicy = evaluateVideoPolicy(
+        {
+          url,
+          resolvedUrl: cached.video.resolvedUrl,
+          title: cached.video.title,
+          uploader: cached.video.uploader,
+          duration: cached.video.duration,
+          stage: "full",
+        },
+        videoPolicy,
+      );
+      if (!cachedPolicy.allowed) {
+        throw new VideoPolicyBlockedError(cachedPolicy.reason, cachedPolicy);
+      }
+    }
+    return cached.video;
+  }
 
   const racers: Array<Promise<FastPreviewPayload | null>> = [
     fetchFastPreviewViaCloud(url),
@@ -341,6 +392,12 @@ export async function inspectSocialVideoFast(rawUrl: string): Promise<InspectedV
     const reason = fast.blockReason || INAPPROPRIATE_CONTENT_MESSAGE;
     setCachedBlocked(url, reason);
     throw new ContentSafetyBlockedError(reason, "age_restricted");
+  }
+  if (fast?.policyBlocked) {
+    throw new VideoPolicyBlockedError(fast.policyReason, {
+      matchedCategory: fast.matchedCategory,
+      matchedCategoryLabel: fast.matchedCategoryLabel,
+    });
   }
 
   const resolvedUrl = fast?.resolvedUrl || url;
@@ -358,6 +415,24 @@ export async function inspectSocialVideoFast(rawUrl: string): Promise<InspectedV
     setCachedBlocked(url, safety.reason);
     if (resolvedUrl !== url) setCachedBlocked(resolvedUrl, safety.reason);
     throw new ContentSafetyBlockedError(safety.reason, safety.category);
+  }
+
+  if (videoPolicy) {
+    const metaPolicy = evaluateVideoPolicy(
+      {
+        url,
+        resolvedUrl,
+        title: fast?.title,
+        description: fast?.description,
+        uploader: fast?.uploader,
+        duration: typeof fast?.duration === "number" && fast.duration > 0 ? fast.duration : null,
+        stage: fast?.title || fast?.description || fast?.uploader ? "full" : "url_only",
+      },
+      videoPolicy,
+    );
+    if (!metaPolicy.allowed) {
+      throw new VideoPolicyBlockedError(metaPolicy.reason, metaPolicy);
+    }
   }
 
   const resolvedPlatform = classifyVideoUrl(resolvedUrl) ?? initialPlatform;
@@ -380,7 +455,10 @@ export async function inspectSocialVideoFast(rawUrl: string): Promise<InspectedV
   return video;
 }
 
-export async function inspectSocialVideo(rawUrl: string): Promise<InspectedVideo> {
+export async function inspectSocialVideo(
+  rawUrl: string,
+  videoPolicy?: VideoDownloadPolicy,
+): Promise<InspectedVideo> {
   if (!YtdlpDownloader) {
     throw new Error("محرك التحميل المحلي متاح داخل تطبيق Android المثبت (APK) فقط.");
   }
@@ -396,6 +474,13 @@ export async function inspectSocialVideo(rawUrl: string): Promise<InspectedVideo
     throw new ContentSafetyBlockedError(urlSafety.reason, urlSafety.category);
   }
 
+  if (videoPolicy) {
+    const urlPolicy = evaluateVideoPolicy({ url, stage: "url_only" }, videoPolicy);
+    if (!urlPolicy.allowed) {
+      throw new VideoPolicyBlockedError(urlPolicy.reason, urlPolicy);
+    }
+  }
+
   const result = await YtdlpDownloader.inspectVideo(url);
   const resolvedPlatform = classifyVideoUrl(result.resolvedUrl) ?? initialPlatform;
   const safety = checkContentSafety({
@@ -408,6 +493,23 @@ export async function inspectSocialVideo(rawUrl: string): Promise<InspectedVideo
     setCachedBlocked(url, safety.reason);
     if (result.resolvedUrl && result.resolvedUrl !== url) setCachedBlocked(result.resolvedUrl, safety.reason);
     throw new ContentSafetyBlockedError(safety.reason, safety.category);
+  }
+
+  if (videoPolicy) {
+    const metaPolicy = evaluateVideoPolicy(
+      {
+        url,
+        resolvedUrl: result.resolvedUrl,
+        title: result.title,
+        uploader: result.uploader,
+        duration: Number.isFinite(result.duration) && result.duration > 0 ? result.duration : null,
+        stage: "full",
+      },
+      videoPolicy,
+    );
+    if (!metaPolicy.allowed) {
+      throw new VideoPolicyBlockedError(metaPolicy.reason, metaPolicy);
+    }
   }
 
   const video: InspectedVideo = {

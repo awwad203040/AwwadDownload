@@ -188,6 +188,49 @@ export const ADMIN_WEB_HTML = `<!doctype html>
         </div>
         <div style="margin-top:14px"><button onclick="saveAll()">حفظ ونشر كل التعديلات</button></div>
       </div>
+
+      <div class="card">
+        <h2>التحكم في أنواع الفيديوهات المسموحة والممنوعة</h2>
+        <p class="sub" style="margin-bottom:10px">تُطبّق هذه القواعد فورًا على تطبيق الأندرويد وبرنامج الكمبيوتر معًا. فلتر الحماية الشرعية (منع العري والرقص والإباحية) يعمل دائمًا تلقائيًا ولا يمكن تعطيله.</p>
+        <div class="row" style="gap:14px">
+          <label class="check"><input type="checkbox" id="vpEnabled" /> تفعيل التحكم في أنواع الفيديوهات</label>
+          <label class="check"><input type="checkbox" id="vpAllowVideo" /> السماح بتحميل الفيديو (MP4)</label>
+          <label class="check"><input type="checkbox" id="vpAllowAudio" /> السماح بتحميل الصوت (MP3)</label>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <div style="flex:1;min-width:220px">
+            <label>طريقة التطبيق</label>
+            <select id="vpMode">
+              <option value="blocklist">السماح بالكل عدا الأنواع والكلمات الممنوعة</option>
+              <option value="allowlist">السماح فقط بالأنواع أو الكلمات المسموحة المحددة</option>
+            </select>
+          </div>
+          <div style="width:180px">
+            <label>أقصى مدة بالدقائق (0 = مفتوح)</label>
+            <input id="vpMaxDur" type="number" min="0" max="1440" value="0" />
+          </div>
+        </div>
+        <label style="margin-top:12px">أنواع الفيديوهات (المُعلَّم = مسموح، غير المُعلَّم = ممنوع)</label>
+        <div class="row" style="margin-top:6px;gap:12px">
+          <label class="check"><input type="checkbox" id="vpCat_religious" /> ديني وإسلامي وقرآن</label>
+          <label class="check"><input type="checkbox" id="vpCat_educational" /> تعليمي وشروحات</label>
+          <label class="check"><input type="checkbox" id="vpCat_news" /> أخبار ووثائقيات</label>
+          <label class="check"><input type="checkbox" id="vpCat_sports" /> رياضة ومباريات</label>
+          <label class="check"><input type="checkbox" id="vpCat_comedy" /> ترفيه وكوميديا</label>
+          <label class="check"><input type="checkbox" id="vpCat_gaming" /> ألعاب إلكترونية</label>
+          <label class="check"><input type="checkbox" id="vpCat_music" /> أغاني وموسيقى</label>
+          <label class="check"><input type="checkbox" id="vpCat_movies" /> أفلام ومسلسلات</label>
+          <label class="check"><input type="checkbox" id="vpCat_shorts" /> مقاطع قصيرة (Shorts/Reels)</label>
+          <label class="check"><input type="checkbox" id="vpCat_live" /> بث مباشر (Live)</label>
+        </div>
+        <label>كلمات مفتاحية ممنوعة إضافية (مفصولة بفاصلة أو سطر جديد)</label>
+        <textarea id="vpBlockedKw" placeholder="مثال: مهرجانات، مقالب، ريمكس"></textarea>
+        <label>كلمات مفتاحية مسموحة مخصصة (اختياري)</label>
+        <textarea id="vpAllowedKw" placeholder="مثال: قرآن، شرح، محاضرة، درس"></textarea>
+        <label>رسالة المنع التي تظهر للمستخدم</label>
+        <input id="vpBlockMsg" placeholder="تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا حسب إعدادات إدارة التطبيق." />
+        <div style="margin-top:12px"><button onclick="saveVideoPolicy()">حفظ سياسة أنواع الفيديوهات فورًا</button></div>
+      </div>
     </div>
 
     <div id="tab-security" class="tab-pane" style="display:none">
@@ -301,6 +344,18 @@ function render() {
   ["YouTube","TikTok","Instagram","Facebook","X"].forEach(p => {
     document.getElementById("p"+p).checked = state.enabledPlatforms?.[p] !== false;
   });
+  const vp = state.videoPolicy || {};
+  document.getElementById("vpEnabled").checked = vp.enabled !== false;
+  document.getElementById("vpAllowVideo").checked = vp.allowVideo !== false;
+  document.getElementById("vpAllowAudio").checked = vp.allowAudio !== false;
+  document.getElementById("vpMode").value = vp.mode === "allowlist" ? "allowlist" : "blocklist";
+  document.getElementById("vpMaxDur").value = Number(vp.maxDurationMinutes || 0);
+  ["religious","educational","news","sports","comedy","gaming","music","movies","shorts","live"].forEach(k => {
+    document.getElementById("vpCat_" + k).checked = vp.categories?.[k] !== false;
+  });
+  document.getElementById("vpBlockedKw").value = (vp.blockedKeywords || []).join("، ");
+  document.getElementById("vpAllowedKw").value = (vp.allowedKeywords || []).join("، ");
+  document.getElementById("vpBlockMsg").value = vp.customBlockMessage || "";
   const ads = state.ads || [];
   document.getElementById("adsCount").textContent = ads.length;
   document.getElementById("adsList").innerHTML = ads.map((ad, i) => {
@@ -369,6 +424,35 @@ async function uploadMedia(inputId, kind) {
     btn.textContent = kind === "banner" ? "رفع وإضافة البانر" : "رفع ملف الفلاش";
   }
 }
+function collectVideoPolicy() {
+  const categories = {};
+  ["religious","educational","news","sports","comedy","gaming","music","movies","shorts","live"].forEach(k => {
+    categories[k] = document.getElementById("vpCat_" + k).checked;
+  });
+  return {
+    enabled: document.getElementById("vpEnabled").checked,
+    mode: document.getElementById("vpMode").value === "allowlist" ? "allowlist" : "blocklist",
+    allowVideo: document.getElementById("vpAllowVideo").checked,
+    allowAudio: document.getElementById("vpAllowAudio").checked,
+    maxDurationMinutes: Number.parseInt(document.getElementById("vpMaxDur").value || "0", 10) || 0,
+    categories,
+    blockedKeywords: document.getElementById("vpBlockedKw").value,
+    allowedKeywords: document.getElementById("vpAllowedKw").value,
+    customBlockMessage: document.getElementById("vpBlockMsg").value.trim(),
+  };
+}
+async function saveVideoPolicy() {
+  const r = await fetch("/api/admin/video-policy", {
+    method: "PUT",
+    headers: {"Content-Type":"application/json", "Authorization": "Bearer " + token},
+    body: JSON.stringify(collectVideoPolicy()),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || !data.ok) return toast(data.error || "تعذر حفظ سياسة الفيديوهات", true);
+  state = data.config;
+  render();
+  toast("تم حفظ سياسة أنواع الفيديوهات وتطبيقها فورًا على الموبايل والكمبيوتر ✓");
+}
 async function saveAll() {
   state.brandName = document.getElementById("brandName").value;
   state.brandCaption = document.getElementById("brandCaption").value;
@@ -384,6 +468,7 @@ async function saveAll() {
   ["YouTube","TikTok","Instagram","Facebook","X"].forEach(p => {
     state.enabledPlatforms[p] = document.getElementById("p"+p).checked;
   });
+  state.videoPolicy = collectVideoPolicy();
   const r = await fetch("/api/admin/state", { method: "PUT", headers: {"Content-Type":"application/json", "Authorization": "Bearer " + token}, body: JSON.stringify(state) });
   if (!r.ok) return toast("تعذر الحفظ", true);
   state = await r.json();
