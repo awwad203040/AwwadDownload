@@ -1,0 +1,699 @@
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, safeStorage, shell } from "electron";
+import { spawn, type ChildProcess } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  checkContentSafety,
+  ContentSafetyBlockedError,
+  INAPPROPRIATE_CONTENT_MESSAGE,
+} from "../../shared/content-safety";
+
+const API_BASE_URL = "https://awwad-download-api-546679920648.europe-west2.run.app";
+
+type DownloadHistoryItem = {
+  id: string;
+  title: string;
+  sourceUrl: string;
+  platform: string;
+  quality: string;
+  filePath: string;
+  sizeBytes?: number;
+  createdAt: string;
+  mediaKind: "video" | "audio";
+};
+
+type LocalSettings = {
+  deviceId: string;
+  downloadDir: string;
+  browserCookies: "none" | "chrome" | "edge" | "firefox";
+  history: DownloadHistoryItem[];
+  adminSessionEnc?: string;
+};
+
+let mainWindow: BrowserWindow | null = null;
+let activeDownloadProc: ChildProcess | null = null;
+let activeDownloadCanceled = false;
+
+function getStorePath(): string {
+  return path.join(app.getPath("userData"), "awwad-pc-state.json");
+}
+
+function getDefaultDownloadDir(): string {
+  const dir = path.join(app.getPath("downloads"), "AwwadDownload");
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function generateDeviceId(): string {
+  return `dev-pc-${Date.now().toString(36)}-${crypto.randomBytes(5).toString("hex")}`;
+}
+
+function readLocalSettings(): LocalSettings {
+  const storePath = getStorePath();
+  try {
+    if (fs.existsSync(storePath)) {
+      const parsed = JSON.parse(fs.readFileSync(storePath, "utf8")) as Partial<LocalSettings>;
+      const settings: LocalSettings = {
+        deviceId: typeof parsed.deviceId === "string" && parsed.deviceId.length >= 6 ? parsed.deviceId : generateDeviceId(),
+        downloadDir: typeof parsed.downloadDir === "string" && parsed.downloadDir.trim() ? parsed.downloadDir : getDefaultDownloadDir(),
+        browserCookies:
+          parsed.browserCookies === "chrome" || parsed.browserCookies === "edge" || parsed.browserCookies === "firefox"
+            ? parsed.browserCookies
+            : "none",
+        history: Array.isArray(parsed.history) ? parsed.history.slice(0, 120) : [],
+        adminSessionEnc: typeof parsed.adminSessionEnc === "string" ? parsed.adminSessionEnc : undefined,
+      };
+      fs.mkdirSync(settings.downloadDir, { recursive: true });
+      return settings;
+    }
+  } catch {
+    // Fall through to defaults
+  }
+  const initial: LocalSettings = {
+    deviceId: generateDeviceId(),
+    downloadDir: getDefaultDownloadDir(),
+    browserCookies: "none",
+    history: [],
+  };
+  writeLocalSettings(initial);
+  return initial;
+}
+
+function writeLocalSettings(settings: LocalSettings): void {
+  const storePath = getStorePath();
+  fs.mkdirSync(path.dirname(storePath), { recursive: true });
+  fs.writeFileSync(storePath, JSON.stringify(settings, null, 2), "utf8");
+}
+
+function getBinCandidates(filename: string): string[] {
+  const userBin = path.join(app.getPath("userData"), "bin", filename);
+  const resBin = path.join(process.resourcesPath || "", "bin", filename);
+  const devBin = path.join(__dirname, "..", "bin", filename);
+  return [userBin, resBin, devBin];
+}
+
+function resolveBinary(winName: string, unixName: string): string {
+  const target = process.platform === "win32" ? winName : unixName;
+  for (const candidate of getBinCandidates(target)) {
+    if (candidate && fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return target;
+}
+
+function getYtdlpPath(): string {
+  return resolveBinary("yt-dlp.exe", "yt-dlp");
+}
+
+function getFfmpegDir(): string | null {
+  const target = process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg";
+  for (const candidate of getBinCandidates(target)) {
+    if (candidate && fs.existsSync(candidate)) {
+      return path.dirname(candidate);
+    }
+  }
+  return null;
+}
+
+function classifyPlatform(urlStr: string): string {
+  const lower = urlStr.toLowerCase();
+  if (lower.includes("youtube.com") || lower.includes("youtu.be")) return "YouTube";
+  if (lower.includes("tiktok.com")) return "TikTok";
+  if (lower.includes("instagram.com") || lower.includes("instagr.am")) return "Instagram";
+  if (lower.includes("facebook.com") || lower.includes("fb.watch") || lower.includes("fb.com")) return "Facebook";
+  if (lower.includes("x.com") || lower.includes("twitter.com") || lower.includes("t.co")) return "X";
+  return "منصة أخرى";
+}
+
+function buildQualityOptions(heights: number[]) {
+  const std = [2160, 1440, 1080, 720, 480, 360];
+  const valid = heights.filter((h) => Number.isFinite(h) && h > 0);
+  const available = valid.length > 0 ? std.filter((t) => valid.some((a) => a >= t)) : [1080, 720, 480, 360];
+  return [
+    { id: "best", label: "أفضل جودة" },
+    ...available.map((h) => ({ id: String(h), label: `${h}p` })),
+    { id: "audio-mp3", label: "صوت MP3", isAudio: true },
+    { id: "audio-m4a", label: "صوت M4A", isAudio: true },
+  ];
+}
+
+function runCommandCapture(bin: string, args: string[], timeoutMs = 25_000): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { windowsHide: true });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // Ignore
+      }
+      reject(new Error("انتهى وقت الفحص؛ حاول مرة أخرى."));
+    }, timeoutMs);
+
+    child.stdout?.on("data", (d) => {
+      stdout += d.toString("utf8");
+    });
+    child.stderr?.on("data", (d) => {
+      stderr += d.toString("utf8");
+    });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code: code ?? 1, stdout, stderr });
+    });
+  });
+}
+
+function formatArgsForQuality(quality: string): string[] {
+  if (quality === "audio-mp3") {
+    return ["-x", "--audio-format", "mp3", "--audio-quality", "0"];
+  }
+  if (quality === "audio-m4a") {
+    return ["-x", "--audio-format", "m4a", "--audio-quality", "0"];
+  }
+  if (quality === "best") {
+    return ["-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b", "--merge-output-format", "mp4"];
+  }
+  const h = Number.parseInt(quality, 10);
+  if (Number.isFinite(h) && h > 0) {
+    return ["-f", `bv*[height<=${h}][ext=mp4]+ba[ext=m4a]/b[height<=${h}][ext=mp4]/bv*[height<=${h}]+ba/b[height<=${h}]/b`, "--merge-output-format", "mp4"];
+  }
+  return ["-f", "bv*+ba/b", "--merge-output-format", "mp4"];
+}
+
+function createWindow() {
+  const iconPath = path.join(__dirname, "..", "assets", "icon.png");
+  mainWindow = new BrowserWindow({
+    width: 1080,
+    height: 760,
+    minWidth: 780,
+    minHeight: 620,
+    title: "عواد تحميل للكمبيوتر",
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    backgroundColor: "#F4F6F4",
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
+
+  void mainWindow.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(() => {
+    app.setAppUserModelId("com.awwad.download.pc");
+    createWindow();
+  });
+
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") app.quit();
+  });
+}
+
+// ============================
+// IPC HANDLERS
+// ============================
+
+ipcMain.handle("app:getBootstrap", async () => {
+  const settings = readLocalSettings();
+  let engineVersion = "";
+  try {
+    const res = await runCommandCapture(getYtdlpPath(), ["--version"], 6000);
+    if (res.code === 0) engineVersion = res.stdout.trim();
+  } catch {
+    engineVersion = "";
+  }
+  return {
+    apiBaseUrl: API_BASE_URL,
+    appVersion: app.getVersion(),
+    deviceId: settings.deviceId,
+    downloadDir: settings.downloadDir,
+    browserCookies: settings.browserCookies,
+    history: settings.history,
+    engineVersion,
+  };
+});
+
+ipcMain.handle("app:readClipboard", () => clipboard.readText() || "");
+
+ipcMain.handle("app:openExternal", async (_e, url: string) => {
+  if (typeof url === "string" && /^https?:\/\//i.test(url)) {
+    await shell.openExternal(url);
+  }
+});
+
+ipcMain.handle("app:openDownloadDir", async () => {
+  const settings = readLocalSettings();
+  fs.mkdirSync(settings.downloadDir, { recursive: true });
+  await shell.openPath(settings.downloadDir);
+});
+
+ipcMain.handle("app:chooseDownloadDir", async () => {
+  if (!mainWindow) return null;
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: "اختر مجلد حفظ الفيديوهات",
+    properties: ["openDirectory", "createDirectory"],
+  });
+  if (res.canceled || !res.filePaths[0]) return null;
+  const settings = readLocalSettings();
+  settings.downloadDir = res.filePaths[0];
+  writeLocalSettings(settings);
+  return settings.downloadDir;
+});
+
+ipcMain.handle("app:setBrowserCookies", (_e, value: "none" | "chrome" | "edge" | "firefox") => {
+  const settings = readLocalSettings();
+  settings.browserCookies = value === "chrome" || value === "edge" || value === "firefox" ? value : "none";
+  writeLocalSettings(settings);
+  return settings.browserCookies;
+});
+
+ipcMain.handle("app:openFile", async (_e, filePath: string) => {
+  if (typeof filePath === "string" && fs.existsSync(filePath)) {
+    await shell.openPath(filePath);
+    return true;
+  }
+  return false;
+});
+
+ipcMain.handle("app:showInFolder", (_e, filePath: string) => {
+  if (typeof filePath === "string" && fs.existsSync(filePath)) {
+    shell.showItemInFolder(filePath);
+    return true;
+  }
+  return false;
+});
+
+ipcMain.handle("app:deleteHistoryItem", (_e, id: string, deleteFile = false) => {
+  const settings = readLocalSettings();
+  const target = settings.history.find((h) => h.id === id);
+  if (deleteFile && target?.filePath && fs.existsSync(target.filePath)) {
+    try {
+      fs.unlinkSync(target.filePath);
+    } catch {
+      // Ignore file removal error
+    }
+  }
+  settings.history = settings.history.filter((h) => h.id !== id);
+  writeLocalSettings(settings);
+  return settings.history;
+});
+
+ipcMain.handle("app:notify", (_e, payload: { title: string; body: string }) => {
+  if (!Notification.isSupported()) return false;
+  const iconPath = path.join(__dirname, "..", "assets", "icon.png");
+  const n = new Notification({
+    title: payload.title || "عواد تحميل للكمبيوتر",
+    body: payload.body || "",
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+  });
+  n.show();
+  return true;
+});
+
+ipcMain.handle("admin:getSession", () => {
+  const settings = readLocalSettings();
+  if (!settings.adminSessionEnc) return null;
+  try {
+    let rawJson = settings.adminSessionEnc;
+    if (rawJson.startsWith("enc:")) {
+      const buf = Buffer.from(rawJson.slice(4), "base64");
+      rawJson = safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(buf) : "";
+    }
+    if (!rawJson) return null;
+    const parsed = JSON.parse(rawJson) as { token?: string; email?: string; expiresAt?: string };
+    if (!parsed.token || !parsed.email || !parsed.expiresAt) return null;
+    if (Date.parse(parsed.expiresAt) <= Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle("admin:saveSession", (_e, session: { token: string; email: string; expiresAt: string }) => {
+  const settings = readLocalSettings();
+  const json = JSON.stringify(session);
+  settings.adminSessionEnc = safeStorage.isEncryptionAvailable()
+    ? `enc:${safeStorage.encryptString(json).toString("base64")}`
+    : json;
+  writeLocalSettings(settings);
+  return true;
+});
+
+ipcMain.handle("admin:clearSession", () => {
+  const settings = readLocalSettings();
+  delete settings.adminSessionEnc;
+  writeLocalSettings(settings);
+  return true;
+});
+
+ipcMain.handle("video:inspect", async (_e, rawUrl: string) => {
+  const url = String(rawUrl || "").trim();
+  if (!/^https?:\/\//i.test(url)) {
+    return { ok: false, error: "أدخل رابط فيديو صالح يبدأ بـ https://" };
+  }
+
+  // 0ms content safety check on raw URL before any network request
+  const initialSafety = checkContentSafety({ url });
+  if (initialSafety.blocked) {
+    return { ok: false, blocked: true, error: INAPPROPRIATE_CONTENT_MESSAGE };
+  }
+
+  // Fast cloud preview + redirect destination safety screening
+  try {
+    const cloudRes = await fetch(`${API_BASE_URL}/api/inspect?url=${encodeURIComponent(url)}`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (cloudRes.ok) {
+      const data = (await cloudRes.json()) as {
+        ok?: boolean;
+        blocked?: boolean;
+        blockReason?: string;
+        title?: string;
+        description?: string;
+        duration?: number | null;
+        thumbnail?: string;
+        uploader?: string;
+        platform?: string;
+        resolvedUrl?: string;
+        heights?: number[];
+        isFamilyFriendly?: boolean | null;
+        possiblySensitive?: boolean | null;
+        ageRestricted?: boolean | null;
+      };
+      if (data.blocked) {
+        return { ok: false, blocked: true, error: data.blockReason || INAPPROPRIATE_CONTENT_MESSAGE };
+      }
+      const metaSafety = checkContentSafety({
+        url,
+        resolvedUrl: data.resolvedUrl,
+        title: data.title,
+        description: data.description,
+        uploader: data.uploader,
+        isFamilyFriendly: data.isFamilyFriendly,
+        possiblySensitive: data.possiblySensitive,
+        ageRestricted: data.ageRestricted,
+      });
+      if (metaSafety.blocked) {
+        return { ok: false, blocked: true, error: INAPPROPRIATE_CONTENT_MESSAGE };
+      }
+      if (data.ok && data.title) {
+        return {
+          ok: true,
+          video: {
+            title: data.title,
+            duration: data.duration ?? null,
+            thumbnail: data.thumbnail || "",
+            uploader: data.uploader || "",
+            platform: data.platform || classifyPlatform(data.resolvedUrl || url),
+            resolvedUrl: data.resolvedUrl || url,
+            qualities: buildQualityOptions(Array.isArray(data.heights) ? data.heights : []),
+          },
+        };
+      }
+    }
+  } catch {
+    // Fall back to local yt-dlp inspection
+  }
+
+  // Fallback: local yt-dlp metadata inspection
+  const settings = readLocalSettings();
+  const args = ["--dump-single-json", "--no-playlist", "--no-warnings", "--skip-download"];
+  if (settings.browserCookies !== "none") {
+    args.push("--cookies-from-browser", settings.browserCookies);
+  }
+  args.push(url);
+
+  try {
+    const res = await runCommandCapture(getYtdlpPath(), args, 28_000);
+    if (res.code !== 0) {
+      return {
+        ok: false,
+        error: "تعذّر فحص الرابط. تأكد أن الرابط عام، أو فعّل استيراد الجلسة من Chrome/Edge للمقاطع الخاصة.",
+      };
+    }
+    const info = JSON.parse(res.stdout) as {
+      title?: string;
+      description?: string;
+      uploader?: string;
+      thumbnail?: string;
+      duration?: number;
+      webpage_url?: string;
+      age_limit?: number;
+      formats?: Array<{ height?: number }>;
+    };
+    const localSafety = checkContentSafety({
+      url,
+      resolvedUrl: info.webpage_url,
+      title: info.title,
+      description: info.description,
+      uploader: info.uploader,
+      ageRestricted: typeof info.age_limit === "number" && info.age_limit >= 18 ? true : null,
+    });
+    if (localSafety.blocked) {
+      return { ok: false, blocked: true, error: INAPPROPRIATE_CONTENT_MESSAGE };
+    }
+    const heights = Array.isArray(info.formats)
+      ? info.formats.map((f) => Number(f.height || 0)).filter((n) => n > 0)
+      : [];
+    return {
+      ok: true,
+      video: {
+        title: info.title || `فيديو من ${classifyPlatform(url)}`,
+        duration: typeof info.duration === "number" ? info.duration : null,
+        thumbnail: info.thumbnail || "",
+        uploader: info.uploader || "",
+        platform: classifyPlatform(info.webpage_url || url),
+        resolvedUrl: info.webpage_url || url,
+        qualities: buildQualityOptions(heights),
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "تعذّر فحص الرابط عبر محرك yt-dlp.",
+    };
+  }
+});
+
+ipcMain.handle(
+  "video:download",
+  async (
+    _e,
+    params: { url: string; title: string; platform: string; quality: string },
+  ) => {
+    if (activeDownloadProc) {
+      return { ok: false, error: "يوجد تحميل جارٍ بالفعل؛ انتظر انتهاءه أو ألغِه أولًا." };
+    }
+
+    const safety = checkContentSafety({ url: params.url, title: params.title });
+    if (safety.blocked) {
+      return { ok: false, blocked: true, error: INAPPROPRIATE_CONTENT_MESSAGE };
+    }
+
+    const settings = readLocalSettings();
+    fs.mkdirSync(settings.downloadDir, { recursive: true });
+    const ffmpegDir = getFfmpegDir();
+    const outTemplate = path.join(settings.downloadDir, "%(title).110B [%(id)s].%(ext)s");
+
+    const args: string[] = [
+      "--no-playlist",
+      "--newline",
+      "--no-warnings",
+      "--print",
+      "after_move:FINAL_PATH:%(filepath)s",
+      ...formatArgsForQuality(params.quality),
+      "-o",
+      outTemplate,
+    ];
+    if (ffmpegDir) {
+      args.push("--ffmpeg-location", ffmpegDir);
+    }
+    if (settings.browserCookies !== "none") {
+      args.push("--cookies-from-browser", settings.browserCookies);
+    }
+    args.push(params.url);
+
+    activeDownloadCanceled = false;
+    return await new Promise((resolve) => {
+      const proc = spawn(getYtdlpPath(), args, { windowsHide: true });
+      activeDownloadProc = proc;
+      let finalPath = "";
+      let stderrBuf = "";
+
+      const handleLine = (line: string) => {
+        const trimmed = line.trim();
+        if (trimmed.startsWith("FINAL_PATH:")) {
+          finalPath = trimmed.slice("FINAL_PATH:".length).trim();
+          return;
+        }
+        const pctMatch = trimmed.match(/\[download\]\s+([\d.]+)%/);
+        if (pctMatch?.[1]) {
+          const pct = Math.min(99, Math.max(1, Math.round(Number(pctMatch[1]))));
+          mainWindow?.webContents.send("download:progress", { percent: pct, line: trimmed });
+        } else if (trimmed.includes("[Merger]") || trimmed.includes("[ExtractAudio]")) {
+          mainWindow?.webContents.send("download:progress", { percent: 97, line: "جارٍ الدمج والتجهيز النهائي..." });
+        }
+      };
+
+      proc.stdout?.on("data", (chunk) => {
+        for (const line of chunk.toString("utf8").split(/\r?\n/)) {
+          if (line) handleLine(line);
+        }
+      });
+      proc.stderr?.on("data", (chunk) => {
+        stderrBuf += chunk.toString("utf8");
+      });
+
+      proc.on("error", (err) => {
+        activeDownloadProc = null;
+        resolve({ ok: false, error: `تعذّر تشغيل محرك التحميل: ${err.message}` });
+      });
+
+      proc.on("close", (code) => {
+        activeDownloadProc = null;
+        if (activeDownloadCanceled) {
+          resolve({ ok: false, canceled: true, error: "تم إلغاء التحميل." });
+          return;
+        }
+        if (code !== 0) {
+          const cleanErr = stderrBuf.split(/\r?\n/).filter(Boolean).slice(-2).join(" · ");
+          resolve({
+            ok: false,
+            error: cleanErr
+              ? `تعذّر إكمال التحميل: ${cleanErr.slice(0, 180)}`
+              : "تعذّر إكمال التحميل. جرّب تحديث محرك التحميل أو تفعيل جلسة المتصفح.",
+          });
+          return;
+        }
+
+        let sizeBytes = 0;
+        if (finalPath && fs.existsSync(finalPath)) {
+          try {
+            sizeBytes = fs.statSync(finalPath).size;
+          } catch {
+            sizeBytes = 0;
+          }
+        }
+        const item: DownloadHistoryItem = {
+          id: `dl-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
+          title: params.title || (finalPath ? path.basename(finalPath) : "فيديو"),
+          sourceUrl: params.url,
+          platform: params.platform || classifyPlatform(params.url),
+          quality: params.quality,
+          filePath: finalPath || settings.downloadDir,
+          sizeBytes,
+          createdAt: new Date().toISOString(),
+          mediaKind: params.quality.startsWith("audio-") ? "audio" : "video",
+        };
+        const latest = readLocalSettings();
+        latest.history = [item, ...latest.history].slice(0, 120);
+        writeLocalSettings(latest);
+        mainWindow?.webContents.send("download:progress", { percent: 100, line: "اكتمل التحميل!" });
+        resolve({ ok: true, item, history: latest.history });
+      });
+    });
+  },
+);
+
+ipcMain.handle("video:cancel", () => {
+  if (!activeDownloadProc) return false;
+  activeDownloadCanceled = true;
+  try {
+    activeDownloadProc.kill();
+  } catch {
+    // Ignore
+  }
+  return true;
+});
+
+ipcMain.handle("video:importLocal", async () => {
+  if (!mainWindow) return { ok: false, canceled: true };
+  const picked = await dialog.showOpenDialog(mainWindow, {
+    title: "استيراد فيديو من الكمبيوتر",
+    properties: ["openFile"],
+    filters: [{ name: "فيديوهات", extensions: ["mp4", "mkv", "webm", "mov", "avi", "m4v"] }],
+  });
+  if (picked.canceled || !picked.filePaths[0]) {
+    return { ok: false, canceled: true };
+  }
+  const sourcePath = picked.filePaths[0];
+  const filename = path.basename(sourcePath);
+
+  // Screen filename BEFORE copying
+  const safety = checkContentSafety({ filename, url: sourcePath });
+  if (safety.blocked) {
+    const err = new ContentSafetyBlockedError(safety.reason, safety.category);
+    return { ok: false, blocked: true, error: err.message };
+  }
+
+  const settings = readLocalSettings();
+  fs.mkdirSync(settings.downloadDir, { recursive: true });
+  const destPath = path.join(settings.downloadDir, `${Date.now().toString(36)}-${filename}`);
+  fs.copyFileSync(sourcePath, destPath);
+  const sizeBytes = fs.statSync(destPath).size;
+
+  const item: DownloadHistoryItem = {
+    id: `imp-${Date.now().toString(36)}`,
+    title: filename.replace(/\.[^.]+$/, ""),
+    sourceUrl: "local-import",
+    platform: "الكمبيوتر",
+    quality: "الملف الأصلي",
+    filePath: destPath,
+    sizeBytes,
+    createdAt: new Date().toISOString(),
+    mediaKind: "video",
+  };
+  settings.history = [item, ...settings.history].slice(0, 120);
+  writeLocalSettings(settings);
+  return { ok: true, item, history: settings.history };
+});
+
+ipcMain.handle("engine:update", async () => {
+  try {
+    const userBinDir = path.join(app.getPath("userData"), "bin");
+    fs.mkdirSync(userBinDir, { recursive: true });
+    const targetName = process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp";
+    const downloadUrl =
+      process.platform === "win32"
+        ? "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
+        : "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp";
+
+    const res = await fetch(downloadUrl, { signal: AbortSignal.timeout(45_000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const bytes = Buffer.from(await res.arrayBuffer());
+    const dest = path.join(userBinDir, targetName);
+    fs.writeFileSync(dest, bytes, { mode: 0o755 });
+    const ver = await runCommandCapture(dest, ["--version"], 8000);
+    return { ok: true, version: ver.stdout.trim() };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "تعذّر تحديث محرك yt-dlp." };
+  }
+});

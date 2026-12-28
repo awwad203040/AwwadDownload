@@ -1,0 +1,55 @@
+{
+  "name": "awwad-download-pc",
+  "productName": "عواد تحميل للكمبيوتر",
+  "version": "2.0.0",
+  "description": "عواد تحميل للكمبيوتر — تحميل الفيديوهات والصوتيات من جميع منصات السوشيال ميديا",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build:code": "node build.mjs",
+    "dist:win": "node build.mjs && electron-builder --win portable --x64"
+  },
+  "devDependencies": {
+    "electron": "35.1.5",
+    "electron-builder": "26.0.12",
+    "esbuild": "0.25.0"
+  },
+  "build": {
+    "appId": "com.awwad.download.pc",
+    "productName": "عواد تحميل للكمبيوتر",
+    "executableName": "AwwadDownload-PC",
+    "artifactName": "AwwadDownload-PC.exe",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "renderer/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "bin",
+        "to": "bin",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "AwwadDownload-PC.exe",
+      "unicode": true
+    }
+  }
+}

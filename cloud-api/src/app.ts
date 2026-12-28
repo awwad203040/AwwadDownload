@@ -31,7 +31,7 @@ import {
   type AdminAuthEnv,
 } from "./auth";
 import { ADMIN_WEB_HTML } from "./admin-html";
-import { APP_ICON_JPG_BYTES, renderAppDownloadHtml } from "./app-download-html";
+import { APP_ICON_JPG_BYTES, renderAppDownloadHtml, renderWindowsDownloadHtml } from "./app-download-html";
 import { SUBMIT_AD_WEB_HTML } from "./submit-ad-html";
 
 export type FirestoreFields = Record<string, { stringValue?: string; integerValue?: string }>;
@@ -1093,6 +1093,59 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
           }
         }
         res.writeHead(302, { Location: `${githubReleaseLatest}/Awwad.Download.apk` });
+        res.end();
+        return;
+      }
+
+      if ((pathname === "/download/windows.exe" || pathname === "/download/pc.exe") && (method === "GET" || method === "HEAD")) {
+        const ua = String(req.headers["user-agent"] || "");
+        if (/whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|slackbot|discordbot|linkedinbot|skypeuripreview|viber|line-poker/i.test(ua)) {
+          const origin = getRequestOrigin(req) || "https://awwad-download-api-546679920648.europe-west2.run.app";
+          const html = Buffer.from(renderWindowsDownloadHtml(origin), "utf8");
+          res.writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Length": String(html.length),
+            "Cache-Control": "public, max-age=300",
+            Vary: "User-Agent",
+          });
+          if (method === "HEAD") res.end();
+          else res.end(html);
+          return;
+        }
+        if (cfg.githubOtaToken) {
+          const releaseRes = await doFetch(`https://api.github.com/repos/${cfg.repo}/releases/tags/windows-pc`, {
+            headers: {
+              Authorization: `Bearer ${cfg.githubOtaToken}`,
+              Accept: "application/vnd.github+json",
+              "User-Agent": "AwwadDownload-CloudRun-OTA/1.0",
+            },
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (releaseRes.ok) {
+            const releaseData = (await releaseRes.json()) as {
+              assets?: Array<{ name: string; url: string }>;
+            };
+            const exeAsset = (releaseData.assets || []).find((a) => a.name === "AwwadDownload-PC.exe" || a.name.endsWith(".exe"));
+            if (exeAsset) {
+              const assetRes = await doFetch(exeAsset.url, {
+                headers: {
+                  Authorization: `Bearer ${cfg.githubOtaToken}`,
+                  Accept: "application/octet-stream",
+                  "User-Agent": "AwwadDownload-CloudRun-OTA/1.0",
+                },
+                redirect: "manual",
+                signal: AbortSignal.timeout(10_000),
+              });
+              const signedRedirect = assetRes.headers.get("location");
+              if (signedRedirect) {
+                res.writeHead(302, { Location: signedRedirect });
+                res.end();
+                return;
+              }
+            }
+          }
+        }
+        res.writeHead(302, { Location: `https://github.com/${cfg.repo}/releases/download/windows-pc/AwwadDownload-PC.exe` });
         res.end();
         return;
       }

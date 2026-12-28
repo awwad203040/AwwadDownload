@@ -381,6 +381,7 @@ describe("cloud-api unified security, ads approval, inbox, broadcasts, devices, 
     expect(appHtml).toContain("تنزيل عواد تحميل");
     expect(appHtml).toContain("/app-icon.jpg");
     expect(appHtml).toContain("/download/latest.apk");
+    expect(appHtml).toContain("/download/windows.exe");
 
     const iconRes = await fetch(`${baseUrl}/app-icon.jpg`);
     expect(iconRes.status).toBe(200);
@@ -398,5 +399,24 @@ describe("cloud-api unified security, ads approval, inbox, broadcasts, devices, 
     const waApkHtml = await waApkPreview.text();
     expect(waApkHtml).toContain('property="og:image"');
     expect(waApkHtml).toContain("/app-icon.jpg");
+
+    // Windows PC download link redirects normal browsers to the dedicated windows-pc release tag
+    const winRedirect = await fetch(`${baseUrl}/download/windows.exe`, {
+      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
+      redirect: "manual",
+    });
+    expect(winRedirect.status).toBe(302);
+    expect(winRedirect.headers.get("location")).toContain("/releases/download/windows-pc/AwwadDownload-PC.exe");
+
+    // WhatsApp crawler on /download/windows.exe receives the Windows logo Open Graph preview
+    const waWinPreview = await fetch(`${baseUrl}/download/windows.exe`, {
+      headers: { "User-Agent": "WhatsApp/2.2649.103 W" },
+      redirect: "manual",
+    });
+    expect(waWinPreview.status).toBe(200);
+    const waWinHtml = await waWinPreview.text();
+    expect(waWinHtml).toContain('property="og:image"');
+    expect(waWinHtml).toContain("/app-icon.jpg");
+    expect(waWinHtml).toContain("عواد تحميل للكمبيوتر");
   });
 });

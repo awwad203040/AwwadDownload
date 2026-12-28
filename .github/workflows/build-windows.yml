@@ -1,0 +1,111 @@
+name: Build Windows Desktop App (عواد تحميل للكمبيوتر)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'desktop/**'
+      - 'shared/**'
+      - '.github/workflows/build-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows Portable EXE (عواد تحميل للكمبيوتر)
+    runs-on: windows-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Download yt-dlp.exe and ffmpeg.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path desktop/bin | Out-Null
+
+          Write-Host "Downloading yt-dlp.exe..."
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile "desktop/bin/yt-dlp.exe"
+          $ytSize = (Get-Item "desktop/bin/yt-dlp.exe").Length
+          if ($ytSize -lt 5000000) {
+            throw "yt-dlp.exe download appears incomplete ($ytSize bytes)"
+          }
+
+          Write-Host "Downloading ffmpeg.exe..."
+          $ffmpegZip = Join-Path $env:RUNNER_TEMP "ffmpeg-win64.zip"
+          $ffmpegExtract = Join-Path $env:RUNNER_TEMP "ffmpeg-extract"
+          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile $ffmpegZip
+          Expand-Archive -Path $ffmpegZip -DestinationPath $ffmpegExtract -Force
+          $ffmpegExe = Get-ChildItem -Path $ffmpegExtract -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          if (-not $ffmpegExe) {
+            throw "ffmpeg.exe not found inside archive"
+          }
+          Copy-Item -Path $ffmpegExe.FullName -Destination "desktop/bin/ffmpeg.exe" -Force
+          $ffSize = (Get-Item "desktop/bin/ffmpeg.exe").Length
+          if ($ffSize -lt 20000000) {
+            throw "ffmpeg.exe appears incomplete ($ffSize bytes)"
+          }
+
+          Get-ChildItem desktop/bin | Format-Table Name, Length
+
+      - name: Build Windows portable executable
+        working-directory: desktop
+        run: npm run dist:win
+
+      - name: Verify AwwadDownload-PC.exe output
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = Get-Item "desktop/release/AwwadDownload-PC.exe"
+          if (-not $exe -or $exe.Length -lt 50000000) {
+            throw "AwwadDownload-PC.exe missing or unexpectedly small"
+          }
+          Write-Host "Built $($exe.FullName) ($([Math]::Round($exe.Length / 1MB, 2)) MB)"
+
+      - name: Publish to dedicated windows-pc GitHub Release (without touching Android latest)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "windows-pc"
+          $exePath = "desktop/release/AwwadDownload-PC.exe"
+          $notes = @(
+            "**عواد تحميل للكمبيوتر (Windows 64-bit Portable)**",
+            "",
+            "- تشغيل مباشر بدون تثبيت معقّد (AwwadDownload-PC.exe).",
+            "- يتضمن محركي yt-dlp.exe وffmpeg.exe مدمجين لتحميل الفيديوهات والصوتيات بأعلى جودة من يوتيوب وتيك توك وإنستجرام وفيسبوك وإكس.",
+            "- مرتبط مباشرةً بنفس السيرفر والإعلانات وصندوق التواصل ولوحة المسؤول دون تغيير أي إعداد في نسخة الأندرويد.",
+            "",
+            "الرابط الدائم للتحميل المباشر:",
+            "https://awwad-download-api-546679920648.europe-west2.run.app/download/windows.exe"
+          ) -join "`n"
+
+          $ErrorActionPreference = "Continue"
+          gh release view $tag --repo ${{ github.repository }} *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+
+          if ($exists) {
+            gh release upload $tag $exePath --repo ${{ github.repository }} --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release edit $tag --repo ${{ github.repository }} --title "عواد تحميل للكمبيوتر (Windows)" --notes $notes --latest=false
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            gh release create $tag $exePath --repo ${{ github.repository }} --target ${{ github.sha }} --title "عواد تحميل للكمبيوتر (Windows)" --notes $notes --latest=false
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

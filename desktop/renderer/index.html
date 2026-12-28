@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>عواد تحميل للكمبيوتر</title>
+  <style>
+    :root {
+      --ink: #152f35;
+      --muted: #5d7472;
+      --paper: #f4f6f4;
+      --white: #ffffff;
+      --line: #dce6e0;
+      --green: #15866d;
+      --green-dark: #0f5c4e;
+      --mint: #e6f4ee;
+      --danger: #b42318;
+      --danger-bg: #fef2f2;
+      --warn-bg: #fffbeb;
+      --warn-line: #fcd34d;
+      --warn-text: #92400e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", Tahoma, system-ui, sans-serif;
+      background: var(--paper);
+      color: var(--ink);
+      user-select: none;
+    }
+    input, textarea, select { font-family: inherit; user-select: text; }
+    .app-shell { display: flex; flex-direction: column; height: 100vh; }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 12px 20px;
+      background: var(--white);
+      border-bottom: 1px solid var(--line);
+      box-shadow: 0 2px 10px rgba(15, 92, 78, 0.04);
+    }
+    .brand { display: flex; align-items: center; gap: 11px; }
+    .brand img { width: 42px; height: 42px; border-radius: 12px; object-fit: cover; box-shadow: 0 3px 10px rgba(15,92,78,.2); }
+    .brand h1 { margin: 0; font-size: 17px; font-weight: 900; color: var(--ink); }
+    .brand p { margin: 2px 0 0; font-size: 11px; color: var(--muted); }
+    .nav-tabs { display: flex; gap: 6px; background: #eff5f2; padding: 4px; border-radius: 14px; }
+    .nav-tab {
+      border: 0;
+      background: transparent;
+      color: var(--green-dark);
+      font-size: 13px;
+      font-weight: 800;
+      padding: 8px 16px;
+      border-radius: 11px;
+      cursor: pointer;
+      transition: background .15s, color .15s;
+    }
+    .nav-tab.active { background: var(--green-dark); color: var(--white); }
+    .top-actions { display: flex; align-items: center; gap: 8px; }
+    .chip-btn {
+      border: 1px solid #c6dfd3;
+      background: var(--mint);
+      color: var(--green-dark);
+      font-size: 12px;
+      font-weight: 800;
+      padding: 7px 12px;
+      border-radius: 11px;
+      cursor: pointer;
+    }
+    .chip-btn:hover { background: #d6ede3; }
+
+    .main-scroll { flex: 1; overflow-y: auto; padding: 18px 22px 30px; }
+    .container { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .tab-pane { display: none; flex-direction: column; gap: 14px; }
+    .tab-pane.active { display: flex; }
+
+    .card {
+      background: var(--white);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      box-shadow: 0 4px 16px rgba(15, 92, 78, 0.04);
+    }
+    .hero {
+      background: linear-gradient(135deg, #0b4a3e 0%, #147962 100%);
+      color: var(--white);
+      border-radius: 18px;
+      padding: 16px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .hero h2 { margin: 0 0 6px; font-size: 17px; font-weight: 900; }
+    .hero p { margin: 0; font-size: 12.5px; color: #d8f3e9; }
+    .platforms { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .plat-tag { background: rgba(255,255,255,.16); color: #fff; font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 999px; }
+
+    .notice-bar {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-line);
+      color: var(--warn-text);
+      border-radius: 13px;
+      padding: 10px 14px;
+      font-size: 12.5px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      cursor: pointer;
+    }
+
+    /* Ad Carousel */
+    .ad-carousel { display: flex; flex-direction: column; gap: 8px; }
+    .ad-card {
+      border-radius: 18px;
+      padding: 15px 18px;
+      color: var(--white);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: 0 8px 20px rgba(11, 41, 34, 0.14);
+      transition: transform .15s;
+    }
+    .ad-card:hover { transform: translateY(-1px); }
+    .ad-top { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+    .ad-thumb { width: 112px; height: 74px; border-radius: 11px; object-fit: cover; background: rgba(255,255,255,.15); flex-shrink: 0; }
+    .ad-copy { flex: 1; display: flex; flex-direction: column; gap: 4px; }
+    .ad-badge { align-self: flex-start; background: rgba(255,255,255,.22); font-size: 10.5px; font-weight: 800; padding: 2px 8px; border-radius: 8px; }
+    .ad-title { margin: 0; font-size: 16px; font-weight: 900; }
+    .ad-sub { margin: 0; font-size: 12.5px; color: #e2f5ee; }
+    .ad-cta { background: var(--white); color: var(--green-dark); font-size: 12px; font-weight: 900; padding: 9px 14px; border-radius: 11px; white-space: nowrap; }
+    .ad-wa-bar {
+      border-top: 1px solid rgba(255,255,255,.22);
+      padding-top: 9px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .ad-wa-num {
+      background: var(--white);
+      color: var(--green-dark);
+      font-size: 13px;
+      font-weight: 900;
+      padding: 3px 10px;
+      border-radius: 8px;
+      direction: ltr;
+      unicode-bidi: isolate;
+      letter-spacing: .5px;
+    }
+    .ad-wa-btn { background: #16a34a; color: #fff; border: 0; border-radius: 9px; padding: 5px 12px; font-size: 11.5px; font-weight: 800; cursor: pointer; }
+    .ad-controls { display: flex; align-items: center; justify-content: center; gap: 10px; }
+    .ad-nav-btn { width: 28px; height: 28px; border-radius: 50%; border: 1px solid #bddfd0; background: var(--mint); color: var(--green-dark); font-weight: 900; cursor: pointer; }
+    .ad-dots { display: flex; gap: 6px; }
+    .ad-dot { width: 7px; height: 7px; border-radius: 4px; background: #c5d6ce; border: 0; padding: 0; cursor: pointer; }
+    .ad-dot.active { width: 20px; background: var(--green); }
+
+    /* Inputs & Buttons */
+    .url-row { display: flex; gap: 8px; }
+    .input {
+      width: 100%;
+      border: 1px solid #cbd9d2;
+      background: #f8fbf9;
+      border-radius: 13px;
+      padding: 11px 13px;
+      font-size: 14px;
+      color: var(--ink);
+      outline: none;
+    }
+    .input:focus { border-color: var(--green); background: var(--white); }
+    .btn {
+      border: 0;
+      border-radius: 13px;
+      padding: 11px 18px;
+      font-size: 13.5px;
+      font-weight: 800;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    .btn-primary { background: var(--green); color: var(--white); }
+    .btn-primary:hover { background: var(--green-dark); }
+    .btn-dark { background: var(--ink); color: var(--white); }
+    .btn-secondary { background: var(--mint); color: var(--green-dark); border: 1px solid #c6dfd3; }
+    .btn-danger { background: var(--danger-bg); color: var(--danger); border: 1px solid #fecaca; }
+    .btn-approve { background: #15803d; color: #fff; }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+
+    /* Blocked Content Card (Exact required styling) */
+    .blocked-card {
+      background: #fef2f2;
+      border: 2px solid #fca5a5;
+      border-radius: 16px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .blocked-card h3 { margin: 0; color: #991b1b; font-size: 16px; font-weight: 900; }
+    .blocked-card p { margin: 0; color: #7f1d1d; font-size: 13.5px; line-height: 1.7; font-weight: 700; }
+    .blocked-btn {
+      width: 100%;
+      border: 1px solid #d1d5db;
+      background: #e5e7eb;
+      color: #6b7280;
+      border-radius: 12px;
+      padding: 12px;
+      font-size: 13.5px;
+      font-weight: 800;
+      cursor: not-allowed;
+    }
+
+    /* Preview & Quality */
+    .preview-box { display: flex; gap: 14px; align-items: center; background: #f7fbf9; border: 1px solid #cfe4da; border-radius: 15px; padding: 12px; }
+    .preview-box img { width: 136px; height: 86px; border-radius: 11px; object-fit: cover; background: #e3ece7; flex-shrink: 0; }
+    .quality-row { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
+    .q-chip { border: 1px solid #c7e0d4; background: #f2f9f5; color: var(--green-dark); border-radius: 10px; padding: 7px 12px; font-size: 12px; font-weight: 800; cursor: pointer; }
+    .q-chip.active { background: var(--green); color: #fff; border-color: var(--green); }
+
+    .progress-track { height: 9px; background: #ddebe3; border-radius: 99px; overflow: hidden; }
+    .progress-fill { height: 100%; background: var(--green); width: 0%; transition: width .2s; }
+
+    .tools-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 9px; }
+    .muted { color: var(--muted); font-size: 12.5px; margin: 0; line-height: 1.6; }
+
+    /* Messages & Admin */
+    .chat-list { display: flex; flex-direction: column; gap: 8px; max-height: 280px; overflow-y: auto; padding: 4px 0; }
+    .bubble { max-width: 85%; border-radius: 13px; padding: 9px 12px; font-size: 13px; line-height: 1.6; }
+    .bubble.user { align-self: flex-start; background: #edf5f1; border: 1px solid #cee4da; }
+    .bubble.admin { align-self: flex-end; background: #ecfdf5; border: 1px solid #86efac; }
+    .bubble small { display: block; font-size: 10px; color: var(--muted); margin-top: 4px; }
+
+    .stats-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+    .stat-box { background: #f7fbf9; border: 1px solid var(--line); border-radius: 13px; padding: 10px 6px; text-align: center; }
+    .stat-box strong { display: block; font-size: 20px; font-weight: 900; color: var(--ink); }
+    .stat-box span { font-size: 11px; color: var(--muted); font-weight: 700; }
+
+    .list-item { border: 1px solid var(--line); border-radius: 14px; padding: 12px; background: #fcfefd; display: flex; flex-direction: column; gap: 8px; }
+    .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .pill { background: #eef4f1; color: var(--ink); font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 8px; }
+    .pill.warn { background: var(--warn-bg); color: var(--warn-text); }
+    .pill.ok { background: var(--mint); color: var(--green-dark); }
+    .pill.danger { background: var(--danger-bg); color: var(--danger); }
+
+    /* Modal */
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(10, 26, 23, 0.56);
+      display: none; align-items: center; justify-content: center; padding: 20px; z-index: 50;
+    }
+    .modal-bg.open { display: flex; }
+    .modal-box {
+      width: 100%; max-width: 560px; max-height: 90vh; overflow-y: auto;
+      background: var(--white); border-radius: 20px; padding: 20px;
+      display: flex; flex-direction: column; gap: 11px;
+    }
+    .modal-box h3 { margin: 0; font-size: 17px; font-weight: 900; }
+    .modal-media { width: 100%; max-height: 360px; object-fit: contain; border-radius: 14px; background: #0f172a; }
+    .err-box { background: var(--danger-bg); color: var(--danger); border: 1px solid #fecaca; border-radius: 12px; padding: 10px 12px; font-size: 13px; font-weight: 700; }
+    .ok-box { background: #ecfdf5; color: var(--green-dark); border: 1px solid #a7f3d0; border-radius: 12px; padding: 10px 12px; font-size: 13px; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="../assets/icon.png" alt="شعار عواد تحميل للكمبيوتر" />
+        <div>
+          <h1 id="brandName">عواد تحميل للكمبيوتر</h1>
+          <p id="brandCaption">تحميل مباشر من جميع المنصات — نسخة الويندوز</p>
+        </div>
+      </div>
+
+      <nav class="nav-tabs">
+        <button class="nav-tab active" data-tab="download">تحميل</button>
+        <button class="nav-tab" data-tab="community">الإعلانات والتواصل</button>
+        <button class="nav-tab" data-tab="history">السجل</button>
+      </nav>
+
+      <div class="top-actions">
+        <button id="openFolderTopBtn" class="chip-btn">مجلد التحميلات</button>
+      </div>
+    </header>
+
+    <main class="main-scroll">
+      <div class="container">
+        <!-- TAB 1: DOWNLOADER -->
+        <section id="tab-download" class="tab-pane active">
+          <div id="homeBroadcastBar" class="notice-bar" style="display:none"></div>
+          <div id="homeAdSlot" class="ad-carousel"></div>
+
+          <div class="hero">
+            <div>
+              <h2 id="heroTitle">حمّل فيديوهاتك أو صوت MP3 بضغطة واحدة</h2>
+              <p>الصق رابط الفيديو من أي منصة واختر الجودة المناسبة ليُحفظ مباشرة على جهازك الكمبيوتر.</p>
+              <div class="platforms">
+                <span class="plat-tag">YouTube</span>
+                <span class="plat-tag">TikTok</span>
+                <span class="plat-tag">Instagram</span>
+                <span class="plat-tag">Facebook</span>
+                <span class="plat-tag">X</span>
+                <span class="plat-tag">MP3 / 4K</span>
+              </div>
+            </div>
+            <div style="text-align:left;font-size:11px;color:#c9eee0">
+              <div id="engineVersionLabel">yt-dlp جاهز</div>
+              <div id="deviceBadgeTop" style="margin-top:4px"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="url-row">
+              <input id="urlInput" class="input" dir="ltr" placeholder="https://www.youtube.com/watch?v=... الصق رابط الفيديو هنا" />
+              <button id="pasteInspectBtn" class="btn btn-secondary">لصق وفحص</button>
+              <button id="clearUrlBtn" class="btn btn-secondary">مسح</button>
+            </div>
+
+            <div id="blockedCardSlot" style="display:none"></div>
+            <div id="downloadErrorSlot" class="err-box" style="display:none"></div>
+            <div id="downloadStatusSlot" class="ok-box" style="display:none"></div>
+
+            <div id="progressWrap" style="display:none">
+              <div class="progress-track"><div id="progressFill" class="progress-fill"></div></div>
+            </div>
+
+            <div id="previewSlot" style="display:none"></div>
+
+            <div id="primaryActionRow" class="url-row">
+              <button id="inspectBtn" class="btn btn-primary" style="flex:1">فحص وتجهيز التحميل</button>
+              <button id="downloadBtn" class="btn btn-primary" style="flex:1;display:none">تحميل الآن</button>
+              <button id="cancelBtn" class="btn btn-danger" style="display:none">إلغاء التحميل</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <strong style="font-size:14px">أدوات وإعدادات الكمبيوتر</strong>
+              <span id="downloadDirLabel" class="muted" dir="ltr"></span>
+            </div>
+            <div class="tools-grid">
+              <button id="chooseDirBtn" class="btn btn-secondary">تغيير مجلد الحفظ</button>
+              <button id="importLocalBtn" class="btn btn-secondary">استيراد فيديو من الكمبيوتر</button>
+              <button id="updateEngineBtn" class="btn btn-secondary">تحديث محرك التحميل (yt-dlp)</button>
+              <select id="cookiesSelect" class="input" style="padding:8px 10px;font-size:12.5px">
+                <option value="none">المقاطع العامة (بدون كوكيز)</option>
+                <option value="chrome">استخدام جلسة Google Chrome</option>
+                <option value="edge">استخدام جلسة Microsoft Edge</option>
+                <option value="firefox">استخدام جلسة Firefox</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: ADS & CONTACT + ADMIN PANEL -->
+        <section id="tab-community" class="tab-pane">
+          <div id="communityAdSlot" class="ad-carousel"></div>
+          <button id="submitAdBtn" class="btn btn-secondary" style="width:100%">أضف إعلانك هنا (نص / بنر / صورة / فيديو)</button>
+
+          <div class="card">
+            <div class="row-between">
+              <strong style="font-size:15px">رسائل وإشعارات الإدارة العامة</strong>
+              <button id="refreshCommunityBtn" class="chip-btn">تحديث</button>
+            </div>
+            <div id="broadcastsList" style="display:flex;flex-direction:column;gap:8px"></div>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <strong style="font-size:15px">صندوق التواصل مع الإدارة</strong>
+              <span id="deviceCodeChip" class="pill ok"></span>
+            </div>
+            <p class="muted">أرسل رسالتك مباشرة دون حساب أو تسجيل دخول، وسيصلك رد المسؤول على نفس هذا الكمبيوتر مع إشعار فوري.</p>
+            <div id="userChatList" class="chat-list"></div>
+            <div class="url-row">
+              <input id="userMsgInput" class="input" placeholder="اكتب رسالتك للإدارة هنا..." />
+              <button id="sendUserMsgBtn" class="btn btn-primary">إرسال</button>
+            </div>
+            <div id="userMsgFeedback" class="muted"></div>
+          </div>
+
+          <!-- Admin Entry / Embedded Admin Control Panel -->
+          <div class="card" id="adminEntryCard">
+            <div class="row-between">
+              <strong style="font-size:15px">إدارة التطبيق</strong>
+              <div style="display:flex;gap:8px">
+                <button id="openAdminLoginBtn" class="btn btn-dark">دخول المسؤول</button>
+                <button id="adminLogoutBtn" class="btn btn-danger" style="display:none">خروج المسؤول</button>
+              </div>
+            </div>
+            <p id="adminStatusLine" class="muted">الدخول مخصص لمسؤول التطبيق فقط باستخدام البريد الإلكتروني وكلمة المرور من السيرفر.</p>
+          </div>
+
+          <div id="adminDashboardWrap" style="display:none;flex-direction:column;gap:14px">
+            <div class="card">
+              <div class="row-between">
+                <strong style="font-size:16px">لوحة تحكم المسؤول — الإحصائيات المباشرة</strong>
+                <button id="refreshAdminBtn" class="chip-btn">تحديث اللوحة</button>
+              </div>
+              <div id="adminStatsGrid" class="stats-grid"></div>
+              <div id="adminFeedback" class="ok-box" style="display:none"></div>
+            </div>
+
+            <!-- Admin: Ads Management -->
+            <div class="card">
+              <div class="row-between">
+                <strong style="font-size:15px">إدارة الإعلانات (لا يظهر الإعلان قبل «اعتماد ونشر»)</strong>
+                <button id="newAdminAdBtn" class="btn btn-primary">+ إضافة إعلان جديد</button>
+              </div>
+              <div id="adminAdsList" style="display:flex;flex-direction:column;gap:10px"></div>
+            </div>
+
+            <!-- Admin: Broadcast & Device Inbox -->
+            <div class="card">
+              <strong style="font-size:15px">إرسال رسالة عامة وإشعار لكل الأجهزة</strong>
+              <input id="adminBcTitle" class="input" placeholder="عنوان الرسالة العامة..." />
+              <textarea id="adminBcBody" class="input" rows="2" placeholder="نص الرسالة العامة..."></textarea>
+              <button id="sendAdminBcBtn" class="btn btn-primary" style="align-self:flex-start">إرسال رسالة عامة للجميع</button>
+            </div>
+
+            <div class="card">
+              <strong style="font-size:15px">محادثات صندوق التواصل والرد على المستخدمين</strong>
+              <div id="adminConversationsList" style="display:flex;flex-direction:column;gap:10px"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: HISTORY -->
+        <section id="tab-history" class="tab-pane">
+          <div class="card">
+            <div class="row-between">
+              <strong style="font-size:15px">سجل التحميلات على الكمبيوتر</strong>
+              <button id="openFolderHistBtn" class="chip-btn">فتح مجلد التحميلات</button>
+            </div>
+            <div id="historyList" style="display:flex;flex-direction:column;gap:9px"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Ad Full View Modal -->
+  <div id="adViewModal" class="modal-bg">
+    <div class="modal-box">
+      <div class="row-between">
+        <h3 id="adModalTitle">صفحة الإعلان</h3>
+        <button id="closeAdModalBtn" class="chip-btn">إغلاق</button>
+      </div>
+      <div id="adModalBody" style="display:flex;flex-direction:column;gap:10px"></div>
+    </div>
+  </div>
+
+  <!-- Admin Login Modal -->
+  <div id="adminLoginModal" class="modal-bg">
+    <div class="modal-box" style="max-width:420px">
+      <h3>دخول المسؤول</h3>
+      <p class="muted">أدخل البريد الإلكتروني وكلمة المرور للتحقق من جهة السيرفر.</p>
+      <input id="adminEmailInput" class="input" type="email" dir="ltr" placeholder="البريد الإلكتروني للمسؤول" />
+      <input id="adminPassInput" class="input" type="password" placeholder="كلمة المرور" />
+      <div id="adminLoginErr" class="err-box" style="display:none"></div>
+      <div class="url-row">
+        <button id="submitAdminLoginBtn" class="btn btn-primary" style="flex:1">دخول</button>
+        <button id="cancelAdminLoginBtn" class="btn btn-secondary">إلغاء</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Admin Add/Edit Ad Modal -->
+  <div id="adminAdModal" class="modal-bg">
+    <div class="modal-box">
+      <h3 id="adminAdModalTitle">إضافة إعلان جديد</h3>
+      <input id="adFormTitle" class="input" placeholder="عنوان الإعلان *" />
+      <input id="adFormSubtitle" class="input" placeholder="الوصف المختصر بالبانر" />
+      <textarea id="adFormFullDesc" class="input" rows="3" placeholder="النص الكامل في صفحة الإعلان"></textarea>
+      <input id="adFormUrl" class="input" dir="ltr" placeholder="رابط الإعلان (اختياري) https://..." />
+      <div class="url-row">
+        <input id="adFormPhone" class="input" dir="ltr" placeholder="واتساب: 00201005352684" />
+        <input id="adFormDays" class="input" type="number" min="1" max="365" value="7" placeholder="المدة بالأيام" style="max-width:140px" />
+      </div>
+      <div class="url-row">
+        <button id="saveAdminAdBtn" class="btn btn-primary" style="flex:1">حفظ بانتظار الاعتماد</button>
+        <button id="cancelAdminAdBtn" class="btn btn-secondary">إلغاء</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="../dist/renderer.js"></script>
+</body>
+</html>

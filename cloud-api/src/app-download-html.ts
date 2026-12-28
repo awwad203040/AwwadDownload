@@ -8,6 +8,7 @@ export function renderAppDownloadHtml(origin: string): string {
   const pageUrl = `${cleanOrigin}/app`;
   const iconUrl = `${cleanOrigin}/app-icon.jpg`;
   const apkUrl = `${cleanOrigin}/download/latest.apk`;
+  const winUrl = `${cleanOrigin}/download/windows.exe`;
   const title = "تنزيل عواد تحميل — Awwad Download";
   const description = "تحميل الفيديوهات والصوتيات من يوتيوب وتيك توك وإنستجرام وفيسبوك وإكس بضغطة واحدة — حمّل التطبيق الآن.";
 
@@ -48,6 +49,8 @@ export function renderAppDownloadHtml(origin: string): string {
   .chip { background:#edf7f2; color:var(--green2); border:1px solid #cce6da; border-radius:999px; padding:5px 11px; font-size:12px; font-weight:800; }
   .btn { display:block; width:100%; text-decoration:none; background:linear-gradient(135deg,var(--green) 0%,var(--green2) 100%); color:#fff; font-size:16px; font-weight:900; padding:15px 18px; border-radius:16px; box-shadow:0 8px 20px rgba(21,134,109,.28); transition:transform .15s ease; }
   .btn:active { transform:scale(.98); }
+  .btn-pc { display:block; width:100%; margin-top:10px; text-decoration:none; background:#edf7f2; color:var(--green2); border:1.5px solid #bfe0d2; font-size:15px; font-weight:900; padding:13px 16px; border-radius:16px; transition:transform .15s ease; }
+  .btn-pc:active { transform:scale(.98); }
   .note { margin-top:16px; background:#f8fbf9; border:1px solid var(--line); border-radius:14px; padding:11px 13px; font-size:12px; line-height:1.7; color:var(--muted); text-align:right; }
   .note strong { color:var(--ink); }
 </style>
@@ -66,13 +69,73 @@ export function renderAppDownloadHtml(origin: string): string {
       <span class="chip">تحديث تلقائي</span>
     </div>
     <a class="btn" href="${apkUrl}">تحميل التطبيق الآن (Android APK)</a>
+    <a class="btn-pc" href="${winUrl}">تحميل نسخة الكمبيوتر — عواد تحميل للكمبيوتر (Windows)</a>
     <div class="note">
-      <strong>طريقة التثبيت:</strong><br/>
+      <strong>طريقة التثبيت للأندرويد:</strong><br/>
       1. اضغط على زر التحميل بالأعلى وانتظر اكتمال ملف <strong>Awwad.Download.apk</strong>.<br/>
       2. افتح الملف واضغط <strong>تثبيت</strong> (وإذا طلب الهاتف، اسمح بالتثبيت من هذا المصدر).<br/>
-      3. تثبّت التطبيق مرة واحدة فقط، ويصلك أي تحديث مستقبلي تلقائيًا داخل التطبيق.
+      3. تثبّت التطبيق مرة واحدة فقط، ويصلك أي تحديث مستقبلي تلقائيًا داخل التطبيق.<br/>
+      <strong>وللكمبيوتر (Windows):</strong> حمّل ملف <strong>AwwadDownload-PC.exe</strong> وشغّله مباشرة على جهازك.
     </div>
   </main>
 </body>
 </html>`;
 }
+
+export function renderWindowsDownloadHtml(origin: string): string {
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  const pageUrl = `${cleanOrigin}/download/windows.exe`;
+  const iconUrl = `${cleanOrigin}/app-icon.jpg`;
+  const winUrl = `${cleanOrigin}/download/windows.exe`;
+  const appUrl = `${cleanOrigin}/app`;
+  const title = "عواد تحميل للكمبيوتر — Windows";
+  const description = "النسخة الرسمية لنظام Windows لتحميل الفيديوهات والصوتيات من يوتيوب وتيك توك وإنستجرام وفيسبوك وإكس بضغطة واحدة.";
+
+  return `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${title}</title>
+<meta name="description" content="${description}" />
+<meta property="og:type" content="website" />
+<meta property="og:locale" content="ar_AR" />
+<meta property="og:site_name" content="عواد تحميل للكمبيوتر" />
+<meta property="og:title" content="${title}" />
+<meta property="og:description" content="${description}" />
+<meta property="og:url" content="${pageUrl}" />
+<meta property="og:image" content="${iconUrl}" />
+<meta property="og:image:secure_url" content="${iconUrl}" />
+<meta property="og:image:type" content="image/jpeg" />
+<meta property="og:image:width" content="512" />
+<meta property="og:image:height" content="512" />
+<meta property="og:image:alt" content="شعار عواد تحميل للكمبيوتر" />
+<meta name="twitter:card" content="summary" />
+<meta name="twitter:title" content="${title}" />
+<meta name="twitter:description" content="${description}" />
+<meta name="twitter:image" content="${iconUrl}" />
+<link rel="icon" type="image/jpeg" href="${iconUrl}" />
+<style>
+  :root { --bg:#f4f7f5; --card:#fff; --ink:#152f35; --muted:#5e7472; --green:#15866d; --green2:#0f5c4e; --line:#dde7e2; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif; background:linear-gradient(160deg,#e9f5ef 0%,#f6f8f7 55%,#eef5f2 100%); color:var(--ink); display:flex; align-items:center; justify-content:center; padding:18px; }
+  .card { width:100%; max-width:440px; background:var(--card); border:1px solid var(--line); border-radius:24px; padding:26px 22px; text-align:center; box-shadow:0 16px 40px rgba(15,92,78,.10); }
+  .logo { width:126px; height:126px; border-radius:28px; object-fit:cover; box-shadow:0 10px 24px rgba(15,92,78,.22); border:3px solid #fff; margin:0 auto 14px; display:block; }
+  h1 { margin:0 0 8px; font-size:23px; font-weight:900; color:var(--ink); }
+  .desc { margin:0 0 18px; font-size:14px; line-height:1.75; color:var(--muted); }
+  .btn { display:block; width:100%; text-decoration:none; background:linear-gradient(135deg,var(--green) 0%,var(--green2) 100%); color:#fff; font-size:16px; font-weight:900; padding:15px 18px; border-radius:16px; box-shadow:0 8px 20px rgba(21,134,109,.28); }
+  .sub { display:inline-block; margin-top:12px; color:var(--green2); font-size:13px; font-weight:800; text-decoration:none; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <img class="logo" src="${iconUrl}" alt="شعار عواد تحميل للكمبيوتر" width="126" height="126" />
+    <h1>عواد تحميل للكمبيوتر</h1>
+    <p class="desc">${description}</p>
+    <a class="btn" href="${winUrl}">تحميل نسخة Windows (.exe)</a>
+    <a class="sub" href="${appUrl}">صفحة تحميل الأندرويد والكمبيوتر</a>
+  </main>
+</body>
+</html>`;
+}
+
