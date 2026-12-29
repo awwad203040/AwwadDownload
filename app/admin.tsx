@@ -150,6 +150,10 @@ export default function AdminPanelScreen() {
   const [newBlockedUrlInput, setNewBlockedUrlInput] = useState("");
   const [newBlockedWordInput, setNewBlockedWordInput] = useState("");
   const [newBlockedPhraseInput, setNewBlockedPhraseInput] = useState("");
+  const [rulesSubTab, setRulesSubTab] = useState<"block" | "allow">("block");
+  const [newAllowedUrlInput, setNewAllowedUrlInput] = useState("");
+  const [newAllowedWordInput, setNewAllowedWordInput] = useState("");
+  const [newAllowedPhraseInput, setNewAllowedPhraseInput] = useState("");
 
   const [saving, setSaving] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
@@ -370,6 +374,64 @@ export default function AdminPanelScreen() {
   const handleRemoveBlockedPhrase = async (phraseItem: string) => {
     const next = (draft.videoPolicy.blockedPhrases || []).filter((p) => p !== phraseItem);
     await persistVideoPolicyPatch({ blockedPhrases: next }, "تم حذف الجملة من قائمة المنع ✓");
+  };
+
+  const handleAddAllowedUrl = async () => {
+    const raw = newAllowedUrlInput.trim();
+    if (!raw) return;
+    const parsed = parseBlockedUrlsInput(raw);
+    if (parsed.length === 0) {
+      setStatusIsWarning(true);
+      setStatusMsg("أدخل رابط فيديو أو قناة أو موقع صالحًا (مثال: https://youtu.be/... أو youtube.com/@channel أو @اسم_الحساب).");
+      return;
+    }
+    const merged = parseBlockedUrlsInput([...(draft.videoPolicy.allowedUrls || []), ...parsed]);
+    const ok = await persistVideoPolicyPatch(
+      { allowedUrls: merged, customRulesEnabled: true },
+      "تمت إضافة الرابط إلى قائمة المسموحات وتفعيله فورًا ✓",
+    );
+    if (ok) setNewAllowedUrlInput("");
+  };
+
+  const handleRemoveAllowedUrl = async (urlItem: string) => {
+    const next = (draft.videoPolicy.allowedUrls || []).filter((u) => u !== urlItem);
+    await persistVideoPolicyPatch({ allowedUrls: next }, "تم حذف الرابط من قائمة المسموحات ✓");
+  };
+
+  const handleAddAllowedWord = async () => {
+    const raw = newAllowedWordInput.trim();
+    if (!raw) return;
+    const parsed = parseKeywordsInput(raw);
+    if (parsed.length === 0) return;
+    const merged = parseKeywordsInput([...(draft.videoPolicy.allowedKeywords || []), ...parsed]);
+    const ok = await persistVideoPolicyPatch(
+      { allowedKeywords: merged, customRulesEnabled: true },
+      "تمت إضافة الكلمة إلى قائمة المسموحات وتفعيلها فورًا ✓",
+    );
+    if (ok) setNewAllowedWordInput("");
+  };
+
+  const handleRemoveAllowedWord = async (wordItem: string) => {
+    const next = (draft.videoPolicy.allowedKeywords || []).filter((w) => w !== wordItem);
+    await persistVideoPolicyPatch({ allowedKeywords: next }, "تم حذف الكلمة من قائمة المسموحات ✓");
+  };
+
+  const handleAddAllowedPhrase = async () => {
+    const raw = newAllowedPhraseInput.trim();
+    if (!raw) return;
+    const parsed = parsePhrasesInput(raw);
+    if (parsed.length === 0) return;
+    const merged = parsePhrasesInput([...(draft.videoPolicy.allowedPhrases || []), ...parsed]);
+    const ok = await persistVideoPolicyPatch(
+      { allowedPhrases: merged, customRulesEnabled: true },
+      "تمت إضافة الجملة/العبارة إلى قائمة المسموحات وتفعيلها فورًا ✓",
+    );
+    if (ok) setNewAllowedPhraseInput("");
+  };
+
+  const handleRemoveAllowedPhrase = async (phraseItem: string) => {
+    const next = (draft.videoPolicy.allowedPhrases || []).filter((p) => p !== phraseItem);
+    await persistVideoPolicyPatch({ allowedPhrases: next }, "تم حذف الجملة من قائمة المسموحات ✓");
   };
 
   useEffect(() => {
@@ -1003,17 +1065,16 @@ export default function AdminPanelScreen() {
           { key: "ads", label: "الإعلانات", icon: "bullhorn-outline" },
           {
             key: "blocklist",
-            label:
-              (draft.videoPolicy.blockedUrls?.length || 0) +
+            label: (() => {
+              const total =
+                (draft.videoPolicy.blockedUrls?.length || 0) +
                 (draft.videoPolicy.blockedKeywords?.length || 0) +
-                (draft.videoPolicy.blockedPhrases?.length || 0) >
-              0
-                ? `قائمة المنع (${
-                    (draft.videoPolicy.blockedUrls?.length || 0) +
-                    (draft.videoPolicy.blockedKeywords?.length || 0) +
-                    (draft.videoPolicy.blockedPhrases?.length || 0)
-                  })`
-                : "قائمة المنع",
+                (draft.videoPolicy.blockedPhrases?.length || 0) +
+                (draft.videoPolicy.allowedUrls?.length || 0) +
+                (draft.videoPolicy.allowedKeywords?.length || 0) +
+                (draft.videoPolicy.allowedPhrases?.length || 0);
+              return total > 0 ? `المنع والسماح (${total})` : "المنع والسماح";
+            })(),
             icon: "shield-lock-outline",
           },
           { key: "policy", label: "أنواع الفيديو", icon: "filter-variant" },
@@ -1058,18 +1119,18 @@ export default function AdminPanelScreen() {
       )}
 
       <ScrollView contentContainerStyle={s.page} showsVerticalScrollIndicator={false}>
-        {/* TAB: CUSTOM BLOCKLIST (URLS, WORDS, PHRASES/SENTENCES) */}
+        {/* TAB: CUSTOM BLOCKLIST & ALLOWLIST (URLS, WORDS, PHRASES/SENTENCES) */}
         {tab === "blocklist" && (
           <>
             <View style={s.card}>
               <View style={s.rowBetween}>
-                <Text style={s.cardTitle}>منع روابط وكلمات وجمل معينة</Text>
+                <Text style={s.cardTitle}>قائمة المنع والمسموحات</Text>
                 <Switch
                   value={draft.videoPolicy.customRulesEnabled !== false}
                   onValueChange={(v) =>
                     void persistVideoPolicyPatch(
                       { customRulesEnabled: v },
-                      v ? "تم تفعيل قائمة المنع المخصصة ✓" : "تم إيقاف قائمة المنع المخصصة مؤقتًا ✓",
+                      v ? "تم تفعيل قائمة المنع والمسموحات ✓" : "تم إيقاف القواعد المخصصة مؤقتًا ✓",
                     )
                   }
                   trackColor={{ false: "#D2DDD7", true: "#86D2BE" }}
@@ -1077,200 +1138,436 @@ export default function AdminPanelScreen() {
                 />
               </View>
               <Text style={s.mutedNote}>
-                أضف أي رابط فيديو أو قناة أو موقع، أو كلمة مفردة، أو جملة كاملة ليتم منع تحميلها فورًا على تطبيق الموبايل وبرنامج الكمبيوتر، مع الحفاظ على جميع إعداداتك وإعلاناتك كما هي.
+                تحكّم في الروابط والكلمات والجمل الممنوعة أو المسموحة فورًا على الموبايل والكمبيوتر مع الحفاظ على جميع إعداداتك وإعلاناتك كما هي.
               </Text>
+
+              {/* Sub-tab Switcher: Blocklist vs Allowlist */}
+              <View style={s.actionRow}>
+                <Pressable
+                  onPress={() => setRulesSubTab("block")}
+                  style={[
+                    s.editBtn,
+                    { paddingVertical: 10, borderWidth: 1, borderColor: "#FECACA", backgroundColor: "#FFF5F5" },
+                    rulesSubTab === "block" && { backgroundColor: C.danger, borderColor: C.danger },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name="shield-off-outline"
+                    size={16}
+                    color={rulesSubTab === "block" ? C.white : C.danger}
+                  />
+                  <Text
+                    style={[
+                      s.editBtnText,
+                      { color: rulesSubTab === "block" ? C.white : C.danger },
+                    ]}
+                  >
+                    قائمة المنع ({(draft.videoPolicy.blockedUrls?.length || 0) + (draft.videoPolicy.blockedKeywords?.length || 0) + (draft.videoPolicy.blockedPhrases?.length || 0)})
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setRulesSubTab("allow")}
+                  style={[
+                    s.editBtn,
+                    { paddingVertical: 10, borderWidth: 1, borderColor: "#B7DEC9", backgroundColor: "#EAF4EE" },
+                    rulesSubTab === "allow" && { backgroundColor: C.green, borderColor: C.green },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name="shield-check-outline"
+                    size={16}
+                    color={rulesSubTab === "allow" ? C.white : C.greenDark}
+                  />
+                  <Text
+                    style={[
+                      s.editBtnText,
+                      { color: rulesSubTab === "allow" ? C.white : C.greenDark },
+                    ]}
+                  >
+                    قائمة المسموحات ({(draft.videoPolicy.allowedUrls?.length || 0) + (draft.videoPolicy.allowedKeywords?.length || 0) + (draft.videoPolicy.allowedPhrases?.length || 0)})
+                  </Text>
+                </Pressable>
+              </View>
+
               <View style={s.metaRow}>
-                <Text style={s.metaChip}>روابط ممنوعة: {draft.videoPolicy.blockedUrls?.length || 0}</Text>
-                <Text style={s.metaChip}>كلمات ممنوعة: {draft.videoPolicy.blockedKeywords?.length || 0}</Text>
-                <Text style={s.metaChip}>جمل ممنوعة: {draft.videoPolicy.blockedPhrases?.length || 0}</Text>
+                {rulesSubTab === "block" ? (
+                  <>
+                    <Text style={s.metaChip}>روابط ممنوعة: {draft.videoPolicy.blockedUrls?.length || 0}</Text>
+                    <Text style={s.metaChip}>كلمات ممنوعة: {draft.videoPolicy.blockedKeywords?.length || 0}</Text>
+                    <Text style={s.metaChip}>جمل ممنوعة: {draft.videoPolicy.blockedPhrases?.length || 0}</Text>
+                  </>
+                ) : (
+                  <>
+                    <Text style={s.metaChip}>روابط مسموحة: {draft.videoPolicy.allowedUrls?.length || 0}</Text>
+                    <Text style={s.metaChip}>كلمات مسموحة: {draft.videoPolicy.allowedKeywords?.length || 0}</Text>
+                    <Text style={s.metaChip}>جمل مسموحة: {draft.videoPolicy.allowedPhrases?.length || 0}</Text>
+                  </>
+                )}
               </View>
             </View>
 
-            {/* 1. BLOCKED URLS */}
-            <View style={s.card}>
-              <View style={s.rowBetween}>
-                <Text style={s.cardTitle}>١. منع روابط معينة (فيديو · قناة · حساب · موقع)</Text>
-                <MaterialCommunityIcons name="link-off" size={18} color={C.danger} />
-              </View>
-              <Text style={s.mutedNote}>
-                يمكنك لصق رابط فيديو محدد (يوتيوب، تيك توك، إنستجرام، فيسبوك، إكس)، أو رابط قناة/حساب مثل youtube.com/@channel أو @اسم_الحساب، أو موقع كامل.
-              </Text>
-              <TextInput
-                value={newBlockedUrlInput}
-                onChangeText={setNewBlockedUrlInput}
-                placeholder="https://youtu.be/... أو youtube.com/@channel أو @account"
-                placeholderTextColor="#8B9B97"
-                style={[s.input, { minHeight: 46 }]}
-                autoCapitalize="none"
-                autoCorrect={false}
-                keyboardType="url"
-                textAlign="left"
-                multiline
-              />
-              <Pressable
-                disabled={saving || !newBlockedUrlInput.trim()}
-                onPress={() => void handleAddBlockedUrl()}
-                style={[s.addBtn, (saving || !newBlockedUrlInput.trim()) && { opacity: 0.55 }]}
-              >
-                <MaterialCommunityIcons name="plus-circle-outline" size={18} color={C.white} />
-                <Text style={s.addBtnText}>إضافة الرابط ومنعه فورًا</Text>
-              </Pressable>
-
-              {(draft.videoPolicy.blockedUrls || []).length === 0 ? (
-                <Text style={s.mutedNote}>لا توجد روابط مضافة في قائمة المنع حاليًا.</Text>
-              ) : (
-                (draft.videoPolicy.blockedUrls || []).map((u) => (
-                  <View
-                    key={u}
-                    style={[s.itemCard, { backgroundColor: "#FFF5F5", borderColor: "#FECACA", paddingVertical: 9 }]}
-                  >
-                    <View style={s.rowBetween}>
-                      <Text
-                        style={[s.itemTitle, { textAlign: "left", fontSize: 12 }]}
-                        numberOfLines={2}
-                      >
-                        {u}
-                      </Text>
-                      <Pressable
-                        disabled={saving}
-                        onPress={() => void handleRemoveBlockedUrl(u)}
-                        style={[s.delBtn, { flex: 0, paddingHorizontal: 11, paddingVertical: 6 }]}
-                      >
-                        <MaterialCommunityIcons name="trash-can-outline" size={14} color={C.danger} />
-                        <Text style={s.delBtnText}>حذف</Text>
-                      </Pressable>
-                    </View>
+            {rulesSubTab === "block" ? (
+              <>
+                {/* 1. BLOCKED URLS */}
+                <View style={s.card}>
+                  <View style={s.rowBetween}>
+                    <Text style={s.cardTitle}>١. منع روابط معينة (فيديو · قناة · حساب · موقع)</Text>
+                    <MaterialCommunityIcons name="link-off" size={18} color={C.danger} />
                   </View>
-                ))
-              )}
-            </View>
+                  <Text style={s.mutedNote}>
+                    يمكنك لصق رابط فيديو محدد (يوتيوب، تيك توك، إنستجرام، فيسبوك، إكس)، أو رابط قناة/حساب مثل youtube.com/@channel أو @اسم_الحساب، أو موقع كامل.
+                  </Text>
+                  <TextInput
+                    value={newBlockedUrlInput}
+                    onChangeText={setNewBlockedUrlInput}
+                    placeholder="https://youtu.be/... أو youtube.com/@channel أو @account"
+                    placeholderTextColor="#8B9B97"
+                    style={[s.input, { minHeight: 46 }]}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="url"
+                    textAlign="left"
+                    multiline
+                  />
+                  <Pressable
+                    disabled={saving || !newBlockedUrlInput.trim()}
+                    onPress={() => void handleAddBlockedUrl()}
+                    style={[s.addBtn, { backgroundColor: C.danger }, (saving || !newBlockedUrlInput.trim()) && { opacity: 0.55 }]}
+                  >
+                    <MaterialCommunityIcons name="plus-circle-outline" size={18} color={C.white} />
+                    <Text style={s.addBtnText}>إضافة الرابط ومنعه فورًا</Text>
+                  </Pressable>
 
-            {/* 2. BLOCKED WORDS */}
-            <View style={s.card}>
-              <View style={s.rowBetween}>
-                <Text style={s.cardTitle}>٢. منع كلمات معينة</Text>
-                <MaterialCommunityIcons name="alphabetical-off" size={18} color={C.danger} />
-              </View>
-              <Text style={s.mutedNote}>
-                يُمنع أي فيديو تظهر إحدى هذه الكلمات في عنوانه أو وصفه أو اسم القناة أو الملف (يمكن إدخال عدة كلمات مفصولة بفاصلة).
-              </Text>
-              <TextInput
-                value={newBlockedWordInput}
-                onChangeText={setNewBlockedWordInput}
-                placeholder="مثال: مهرجان، ريمكس، مقلب..."
-                placeholderTextColor="#8B9B97"
-                style={s.input}
-                textAlign="right"
-              />
-              <Pressable
-                disabled={saving || !newBlockedWordInput.trim()}
-                onPress={() => void handleAddBlockedWord()}
-                style={[s.addBtn, (saving || !newBlockedWordInput.trim()) && { opacity: 0.55 }]}
-              >
-                <MaterialCommunityIcons name="plus-circle-outline" size={18} color={C.white} />
-                <Text style={s.addBtnText}>إضافة الكلمة ومنعها فورًا</Text>
-              </Pressable>
-
-              {(draft.videoPolicy.blockedKeywords || []).length === 0 ? (
-                <Text style={s.mutedNote}>لا توجد كلمات مضافة في قائمة المنع حاليًا.</Text>
-              ) : (
-                <View style={s.chipsRow}>
-                  {(draft.videoPolicy.blockedKeywords || []).map((w) => (
-                    <Pressable
-                      key={w}
-                      disabled={saving}
-                      onPress={() => void handleRemoveBlockedWord(w)}
-                      style={{
-                        flexDirection: "row-reverse",
-                        alignItems: "center",
-                        gap: 6,
-                        backgroundColor: "#FEECEB",
-                        borderWidth: 1,
-                        borderColor: "#FCA5A5",
-                        borderRadius: 10,
-                        paddingHorizontal: 10,
-                        paddingVertical: 6,
-                      }}
-                    >
-                      <Text style={{ color: C.danger, fontSize: 12.5, fontWeight: "800" }}>{w}</Text>
-                      <MaterialCommunityIcons name="close-circle" size={15} color={C.danger} />
-                    </Pressable>
-                  ))}
+                  {(draft.videoPolicy.blockedUrls || []).length === 0 ? (
+                    <Text style={s.mutedNote}>لا توجد روابط مضافة في قائمة المنع حاليًا.</Text>
+                  ) : (
+                    (draft.videoPolicy.blockedUrls || []).map((u) => (
+                      <View
+                        key={u}
+                        style={[s.itemCard, { backgroundColor: "#FFF5F5", borderColor: "#FECACA", paddingVertical: 9 }]}
+                      >
+                        <View style={s.rowBetween}>
+                          <Text
+                            style={[s.itemTitle, { textAlign: "left", fontSize: 12 }]}
+                            numberOfLines={2}
+                          >
+                            {u}
+                          </Text>
+                          <Pressable
+                            disabled={saving}
+                            onPress={() => void handleRemoveBlockedUrl(u)}
+                            style={[s.delBtn, { flex: 0, paddingHorizontal: 11, paddingVertical: 6 }]}
+                          >
+                            <MaterialCommunityIcons name="trash-can-outline" size={14} color={C.danger} />
+                            <Text style={s.delBtnText}>حذف</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    ))
+                  )}
                 </View>
-              )}
-            </View>
 
-            {/* 3. BLOCKED PHRASES / SENTENCES */}
-            <View style={s.card}>
-              <View style={s.rowBetween}>
-                <Text style={s.cardTitle}>٣. منع جمل أو عبارات معينة</Text>
-                <MaterialCommunityIcons name="text-box-remove-outline" size={18} color={C.danger} />
-              </View>
-              <Text style={s.mutedNote}>
-                أضف جملة أو عبارة مكونة من عدة كلمات لمنع أي فيديو أو تحميل يحتوي على هذه الجملة (يمكن إضافة أكثر من جملة بوضع كل جملة في سطر).
-              </Text>
-              <TextInput
-                value={newBlockedPhraseInput}
-                onChangeText={setNewBlockedPhraseInput}
-                placeholder="مثال: مشهد محذوف من الفيلم&#10;لا يصلح للصغار"
-                placeholderTextColor="#8B9B97"
-                style={[s.input, { minHeight: 62, textAlignVertical: "top" }]}
-                multiline
-                textAlign="right"
-              />
-              <Pressable
-                disabled={saving || !newBlockedPhraseInput.trim()}
-                onPress={() => void handleAddBlockedPhrase()}
-                style={[s.addBtn, (saving || !newBlockedPhraseInput.trim()) && { opacity: 0.55 }]}
-              >
-                <MaterialCommunityIcons name="plus-circle-outline" size={18} color={C.white} />
-                <Text style={s.addBtnText}>إضافة الجملة ومنعها فورًا</Text>
-              </Pressable>
-
-              {(draft.videoPolicy.blockedPhrases || []).length === 0 ? (
-                <Text style={s.mutedNote}>لا توجد جمل أو عبارات مضافة في قائمة المنع حاليًا.</Text>
-              ) : (
-                (draft.videoPolicy.blockedPhrases || []).map((p) => (
-                  <View
-                    key={p}
-                    style={[s.itemCard, { backgroundColor: "#FFF5F5", borderColor: "#FECACA", paddingVertical: 9 }]}
-                  >
-                    <View style={s.rowBetween}>
-                      <Text style={s.itemTitle}>{p}</Text>
-                      <Pressable
-                        disabled={saving}
-                        onPress={() => void handleRemoveBlockedPhrase(p)}
-                        style={[s.delBtn, { flex: 0, paddingHorizontal: 11, paddingVertical: 6 }]}
-                      >
-                        <MaterialCommunityIcons name="trash-can-outline" size={14} color={C.danger} />
-                        <Text style={s.delBtnText}>حذف</Text>
-                      </Pressable>
-                    </View>
+                {/* 2. BLOCKED WORDS */}
+                <View style={s.card}>
+                  <View style={s.rowBetween}>
+                    <Text style={s.cardTitle}>٢. منع كلمات معينة</Text>
+                    <MaterialCommunityIcons name="alphabetical-off" size={18} color={C.danger} />
                   </View>
-                ))
-              )}
-            </View>
+                  <Text style={s.mutedNote}>
+                    يُمنع أي فيديو تظهر إحدى هذه الكلمات في عنوانه أو وصفه أو اسم القناة أو الملف (يمكن إدخال عدة كلمات مفصولة بفاصلة).
+                  </Text>
+                  <TextInput
+                    value={newBlockedWordInput}
+                    onChangeText={setNewBlockedWordInput}
+                    placeholder="مثال: مهرجان، ريمكس، مقلب..."
+                    placeholderTextColor="#8B9B97"
+                    style={s.input}
+                    textAlign="right"
+                  />
+                  <Pressable
+                    disabled={saving || !newBlockedWordInput.trim()}
+                    onPress={() => void handleAddBlockedWord()}
+                    style={[s.addBtn, { backgroundColor: C.danger }, (saving || !newBlockedWordInput.trim()) && { opacity: 0.55 }]}
+                  >
+                    <MaterialCommunityIcons name="plus-circle-outline" size={18} color={C.white} />
+                    <Text style={s.addBtnText}>إضافة الكلمة ومنعها فورًا</Text>
+                  </Pressable>
 
-            {/* 4. CUSTOM BLOCK MESSAGE */}
-            <View style={s.card}>
-              <Text style={s.cardTitle}>رسالة المنع التي تظهر للمستخدم</Text>
-              <TextInput
-                value={draft.videoPolicy.customBlockMessage}
-                onChangeText={(v) => updatePolicyDraft({ customBlockMessage: v })}
-                placeholder="تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا..."
-                placeholderTextColor="#8B9B97"
-                style={s.input}
-                textAlign="right"
-              />
-              <Pressable
-                disabled={saving}
-                onPress={() => void handleSaveVideoPolicy()}
-                style={[s.editBtn, { paddingVertical: 10 }, saving && { opacity: 0.6 }]}
-              >
-                <MaterialCommunityIcons name="content-save-check-outline" size={17} color={C.greenDark} />
-                <Text style={s.editBtnText}>حفظ رسالة المنع</Text>
-              </Pressable>
-            </View>
+                  {(draft.videoPolicy.blockedKeywords || []).length === 0 ? (
+                    <Text style={s.mutedNote}>لا توجد كلمات مضافة في قائمة المنع حاليًا.</Text>
+                  ) : (
+                    <View style={s.chipsRow}>
+                      {(draft.videoPolicy.blockedKeywords || []).map((w) => (
+                        <Pressable
+                          key={w}
+                          disabled={saving}
+                          onPress={() => void handleRemoveBlockedWord(w)}
+                          style={{
+                            flexDirection: "row-reverse",
+                            alignItems: "center",
+                            gap: 6,
+                            backgroundColor: "#FEECEB",
+                            borderWidth: 1,
+                            borderColor: "#FCA5A5",
+                            borderRadius: 10,
+                            paddingHorizontal: 10,
+                            paddingVertical: 6,
+                          }}
+                        >
+                          <Text style={{ color: C.danger, fontSize: 12.5, fontWeight: "800" }}>{w}</Text>
+                          <MaterialCommunityIcons name="close-circle" size={15} color={C.danger} />
+                        </Pressable>
+                      ))}
+                    </View>
+                  )}
+                </View>
+
+                {/* 3. BLOCKED PHRASES / SENTENCES */}
+                <View style={s.card}>
+                  <View style={s.rowBetween}>
+                    <Text style={s.cardTitle}>٣. منع جمل أو عبارات معينة</Text>
+                    <MaterialCommunityIcons name="text-box-remove-outline" size={18} color={C.danger} />
+                  </View>
+                  <Text style={s.mutedNote}>
+                    أضف جملة أو عبارة مكونة من عدة كلمات لمنع أي فيديو أو تحميل يحتوي على هذه الجملة (يمكن إضافة أكثر من جملة بوضع كل جملة في سطر).
+                  </Text>
+                  <TextInput
+                    value={newBlockedPhraseInput}
+                    onChangeText={setNewBlockedPhraseInput}
+                    placeholder="مثال: مشهد محذوف من الفيلم&#10;لا يصلح للصغار"
+                    placeholderTextColor="#8B9B97"
+                    style={[s.input, { minHeight: 62, textAlignVertical: "top" }]}
+                    multiline
+                    textAlign="right"
+                  />
+                  <Pressable
+                    disabled={saving || !newBlockedPhraseInput.trim()}
+                    onPress={() => void handleAddBlockedPhrase()}
+                    style={[s.addBtn, { backgroundColor: C.danger }, (saving || !newBlockedPhraseInput.trim()) && { opacity: 0.55 }]}
+                  >
+                    <MaterialCommunityIcons name="plus-circle-outline" size={18} color={C.white} />
+                    <Text style={s.addBtnText}>إضافة الجملة ومنعها فورًا</Text>
+                  </Pressable>
+
+                  {(draft.videoPolicy.blockedPhrases || []).length === 0 ? (
+                    <Text style={s.mutedNote}>لا توجد جمل أو عبارات مضافة في قائمة المنع حاليًا.</Text>
+                  ) : (
+                    (draft.videoPolicy.blockedPhrases || []).map((p) => (
+                      <View
+                        key={p}
+                        style={[s.itemCard, { backgroundColor: "#FFF5F5", borderColor: "#FECACA", paddingVertical: 9 }]}
+                      >
+                        <View style={s.rowBetween}>
+                          <Text style={s.itemTitle}>{p}</Text>
+                          <Pressable
+                            disabled={saving}
+                            onPress={() => void handleRemoveBlockedPhrase(p)}
+                            style={[s.delBtn, { flex: 0, paddingHorizontal: 11, paddingVertical: 6 }]}
+                          >
+                            <MaterialCommunityIcons name="trash-can-outline" size={14} color={C.danger} />
+                            <Text style={s.delBtnText}>حذف</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    ))
+                  )}
+                </View>
+
+                {/* 4. CUSTOM BLOCK MESSAGE */}
+                <View style={s.card}>
+                  <Text style={s.cardTitle}>رسالة المنع التي تظهر للمستخدم</Text>
+                  <TextInput
+                    value={draft.videoPolicy.customBlockMessage}
+                    onChangeText={(v) => updatePolicyDraft({ customBlockMessage: v })}
+                    placeholder="تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا..."
+                    placeholderTextColor="#8B9B97"
+                    style={s.input}
+                    textAlign="right"
+                  />
+                  <Pressable
+                    disabled={saving}
+                    onPress={() => void handleSaveVideoPolicy()}
+                    style={[s.editBtn, { paddingVertical: 10 }, saving && { opacity: 0.6 }]}
+                  >
+                    <MaterialCommunityIcons name="content-save-check-outline" size={17} color={C.greenDark} />
+                    <Text style={s.editBtnText}>حفظ رسالة المنع</Text>
+                  </Pressable>
+                </View>
+              </>
+            ) : (
+              <>
+                <View style={[s.card, { backgroundColor: "#ECFDF5", borderColor: "#A7F3D0" }]}>
+                  <Text style={[s.mutedNote, { color: C.greenDark, fontWeight: "700" }]}>
+                    أي رابط أو كلمة أو جملة تضيفها هنا يُسمح بتحميلها فورًا حتى لو كانت ضمن تصنيف مغلق أو وضع «السماح فقط بالمفعّل». فلتر الحماية الشرعية والممنوعات الصريحة تبقى مفعّلة دائمًا ولا يمكن تجاوزها.
+                  </Text>
+                </View>
+
+                {/* 1. ALLOWED URLS */}
+                <View style={s.card}>
+                  <View style={s.rowBetween}>
+                    <Text style={s.cardTitle}>١. روابط مسموحة (فيديو · قناة · حساب · موقع)</Text>
+                    <MaterialCommunityIcons name="link-variant-plus" size={18} color={C.greenDark} />
+                  </View>
+                  <Text style={s.mutedNote}>
+                    أضف رابط فيديو محدد أو رابط قناة/حساب أو موقع ليُسمح بتحميله مباشرةً على الموبايل والكمبيوتر.
+                  </Text>
+                  <TextInput
+                    value={newAllowedUrlInput}
+                    onChangeText={setNewAllowedUrlInput}
+                    placeholder="https://youtu.be/... أو youtube.com/@channel أو @account"
+                    placeholderTextColor="#8B9B97"
+                    style={[s.input, { minHeight: 46 }]}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="url"
+                    textAlign="left"
+                    multiline
+                  />
+                  <Pressable
+                    disabled={saving || !newAllowedUrlInput.trim()}
+                    onPress={() => void handleAddAllowedUrl()}
+                    style={[s.addBtn, { backgroundColor: C.green }, (saving || !newAllowedUrlInput.trim()) && { opacity: 0.55 }]}
+                  >
+                    <MaterialCommunityIcons name="plus-circle-outline" size={18} color={C.white} />
+                    <Text style={s.addBtnText}>إضافة الرابط إلى المسموحات</Text>
+                  </Pressable>
+
+                  {(draft.videoPolicy.allowedUrls || []).length === 0 ? (
+                    <Text style={s.mutedNote}>لا توجد روابط مضافة في قائمة المسموحات حاليًا.</Text>
+                  ) : (
+                    (draft.videoPolicy.allowedUrls || []).map((u) => (
+                      <View
+                        key={u}
+                        style={[s.itemCard, { backgroundColor: "#F0FDF4", borderColor: "#BBF7D0", paddingVertical: 9 }]}
+                      >
+                        <View style={s.rowBetween}>
+                          <Text
+                            style={[s.itemTitle, { textAlign: "left", fontSize: 12, color: C.greenDark }]}
+                            numberOfLines={2}
+                          >
+                            {u}
+                          </Text>
+                          <Pressable
+                            disabled={saving}
+                            onPress={() => void handleRemoveAllowedUrl(u)}
+                            style={[s.delBtn, { flex: 0, paddingHorizontal: 11, paddingVertical: 6 }]}
+                          >
+                            <MaterialCommunityIcons name="trash-can-outline" size={14} color={C.danger} />
+                            <Text style={s.delBtnText}>حذف</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    ))
+                  )}
+                </View>
+
+                {/* 2. ALLOWED WORDS */}
+                <View style={s.card}>
+                  <View style={s.rowBetween}>
+                    <Text style={s.cardTitle}>٢. كلمات مسموحة</Text>
+                    <MaterialCommunityIcons name="check-decagram-outline" size={18} color={C.greenDark} />
+                  </View>
+                  <Text style={s.mutedNote}>
+                    يُسمح بأي فيديو تحتوي عناوينه أو وصفه أو اسم قناته على إحدى هذه الكلمات (يمكن فصل عدة كلمات بفاصلة).
+                  </Text>
+                  <TextInput
+                    value={newAllowedWordInput}
+                    onChangeText={setNewAllowedWordInput}
+                    placeholder="مثال: قرآن، شرح، محاضرة، درس..."
+                    placeholderTextColor="#8B9B97"
+                    style={s.input}
+                    textAlign="right"
+                  />
+                  <Pressable
+                    disabled={saving || !newAllowedWordInput.trim()}
+                    onPress={() => void handleAddAllowedWord()}
+                    style={[s.addBtn, { backgroundColor: C.green }, (saving || !newAllowedWordInput.trim()) && { opacity: 0.55 }]}
+                  >
+                    <MaterialCommunityIcons name="plus-circle-outline" size={18} color={C.white} />
+                    <Text style={s.addBtnText}>إضافة الكلمة إلى المسموحات</Text>
+                  </Pressable>
+
+                  {(draft.videoPolicy.allowedKeywords || []).length === 0 ? (
+                    <Text style={s.mutedNote}>لا توجد كلمات مضافة في قائمة المسموحات حاليًا.</Text>
+                  ) : (
+                    <View style={s.chipsRow}>
+                      {(draft.videoPolicy.allowedKeywords || []).map((w) => (
+                        <Pressable
+                          key={w}
+                          disabled={saving}
+                          onPress={() => void handleRemoveAllowedWord(w)}
+                          style={{
+                            flexDirection: "row-reverse",
+                            alignItems: "center",
+                            gap: 6,
+                            backgroundColor: "#E6F4EE",
+                            borderWidth: 1,
+                            borderColor: "#86D2BE",
+                            borderRadius: 10,
+                            paddingHorizontal: 10,
+                            paddingVertical: 6,
+                          }}
+                        >
+                          <Text style={{ color: C.greenDark, fontSize: 12.5, fontWeight: "800" }}>{w}</Text>
+                          <MaterialCommunityIcons name="close-circle" size={15} color={C.greenDark} />
+                        </Pressable>
+                      ))}
+                    </View>
+                  )}
+                </View>
+
+                {/* 3. ALLOWED PHRASES / SENTENCES */}
+                <View style={s.card}>
+                  <View style={s.rowBetween}>
+                    <Text style={s.cardTitle}>٣. جمل أو عبارات مسموحة</Text>
+                    <MaterialCommunityIcons name="text-box-check-outline" size={18} color={C.greenDark} />
+                  </View>
+                  <Text style={s.mutedNote}>
+                    أضف جملة أو عبارة مكونة من عدة كلمات للسماح بتحميل أي فيديو يحتوي عليها (كل جملة في سطر).
+                  </Text>
+                  <TextInput
+                    value={newAllowedPhraseInput}
+                    onChangeText={setNewAllowedPhraseInput}
+                    placeholder="مثال: دورة تعلم البرمجة للمبتدئين&#10;تفسير سورة الكهف"
+                    placeholderTextColor="#8B9B97"
+                    style={[s.input, { minHeight: 62, textAlignVertical: "top" }]}
+                    multiline
+                    textAlign="right"
+                  />
+                  <Pressable
+                    disabled={saving || !newAllowedPhraseInput.trim()}
+                    onPress={() => void handleAddAllowedPhrase()}
+                    style={[s.addBtn, { backgroundColor: C.green }, (saving || !newAllowedPhraseInput.trim()) && { opacity: 0.55 }]}
+                  >
+                    <MaterialCommunityIcons name="plus-circle-outline" size={18} color={C.white} />
+                    <Text style={s.addBtnText}>إضافة الجملة إلى المسموحات</Text>
+                  </Pressable>
+
+                  {(draft.videoPolicy.allowedPhrases || []).length === 0 ? (
+                    <Text style={s.mutedNote}>لا توجد جمل أو عبارات مضافة في قائمة المسموحات حاليًا.</Text>
+                  ) : (
+                    (draft.videoPolicy.allowedPhrases || []).map((p) => (
+                      <View
+                        key={p}
+                        style={[s.itemCard, { backgroundColor: "#F0FDF4", borderColor: "#BBF7D0", paddingVertical: 9 }]}
+                      >
+                        <View style={s.rowBetween}>
+                          <Text style={[s.itemTitle, { color: C.greenDark }]}>{p}</Text>
+                          <Pressable
+                            disabled={saving}
+                            onPress={() => void handleRemoveAllowedPhrase(p)}
+                            style={[s.delBtn, { flex: 0, paddingHorizontal: 11, paddingVertical: 6 }]}
+                          >
+                            <MaterialCommunityIcons name="trash-can-outline" size={14} color={C.danger} />
+                            <Text style={s.delBtnText}>حذف</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    ))
+                  )}
+                </View>
+              </>
+            )}
           </>
         )}
 
@@ -1285,9 +1582,13 @@ export default function AdminPanelScreen() {
                 <View style={{ flexDirection: "row-reverse", alignItems: "center", gap: 8, flex: 1 }}>
                   <MaterialCommunityIcons name="shield-lock-outline" size={20} color={C.greenDark} />
                   <View style={{ flex: 1 }}>
-                    <Text style={s.cardTitle}>منع روابط أو كلمات أو جمل معينة</Text>
+                    <Text style={s.cardTitle}>قائمة المنع والمسموحات (روابط · كلمات · جمل)</Text>
                     <Text style={s.mutedNote}>
-                      اضغط هنا لإضافة روابط فيديو/قنوات أو كلمات أو جمل محددة لمنع تحميلها ({(draft.videoPolicy.blockedUrls?.length || 0) + (draft.videoPolicy.blockedKeywords?.length || 0) + (draft.videoPolicy.blockedPhrases?.length || 0)} عنصر نشط).
+                      اضغط هنا لإدارة الروابط والكلمات والجمل الممنوعة (
+                      {(draft.videoPolicy.blockedUrls?.length || 0) + (draft.videoPolicy.blockedKeywords?.length || 0) + (draft.videoPolicy.blockedPhrases?.length || 0)}
+                      ) والمسموحة (
+                      {(draft.videoPolicy.allowedUrls?.length || 0) + (draft.videoPolicy.allowedKeywords?.length || 0) + (draft.videoPolicy.allowedPhrases?.length || 0)}
+                      ).
                     </Text>
                   </View>
                 </View>

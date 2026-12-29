@@ -116,7 +116,9 @@ export type VideoDownloadPolicy = {
   blockedUrls: string[];
   blockedKeywords: string[];
   blockedPhrases: string[];
+  allowedUrls: string[];
   allowedKeywords: string[];
+  allowedPhrases: string[];
   customBlockMessage: string;
 };
 
@@ -142,7 +144,9 @@ export const DEFAULT_VIDEO_DOWNLOAD_POLICY: VideoDownloadPolicy = {
   blockedUrls: [],
   blockedKeywords: [],
   blockedPhrases: [],
+  allowedUrls: [],
   allowedKeywords: [],
+  allowedPhrases: [],
   customBlockMessage: DEFAULT_POLICY_BLOCK_MESSAGE,
 };
 
@@ -504,7 +508,9 @@ export function normalizeVideoDownloadPolicy(raw: unknown): VideoDownloadPolicy 
       blockedUrls: [],
       blockedKeywords: [],
       blockedPhrases: [],
+      allowedUrls: [],
       allowedKeywords: [],
+      allowedPhrases: [],
     };
   }
   const rec = raw as Record<string, unknown>;
@@ -543,7 +549,9 @@ export function normalizeVideoDownloadPolicy(raw: unknown): VideoDownloadPolicy 
     blockedUrls: parseBlockedUrlsInput(rec.blockedUrls),
     blockedKeywords: parseKeywordsInput(rec.blockedKeywords),
     blockedPhrases: parsePhrasesInput(rec.blockedPhrases),
+    allowedUrls: parseBlockedUrlsInput(rec.allowedUrls),
     allowedKeywords: parseKeywordsInput(rec.allowedKeywords),
+    allowedPhrases: parsePhrasesInput(rec.allowedPhrases),
     customBlockMessage,
   };
 }
@@ -837,16 +845,19 @@ export function evaluateVideoPolicy(
   const norm = normalizeTextForSafety(combinedText, false).toLowerCase();
   const collapsed = normalizeTextForSafety(combinedText, true).toLowerCase();
 
+  const needCandidateUrls =
+    policy.customRulesEnabled &&
+    (policy.blockedUrls.length > 0 ||
+      policy.allowedUrls.length > 0 ||
+      policy.blockedKeywords.some(looksLikeUrlOrDomainRule) ||
+      policy.blockedPhrases.some(looksLikeUrlOrDomainRule) ||
+      policy.allowedKeywords.some(looksLikeUrlOrDomainRule) ||
+      policy.allowedPhrases.some(looksLikeUrlOrDomainRule));
+  const candidateUrls = needCandidateUrls ? collectCandidateUrls(input) : [];
+
   // 1. Admin custom block rules (Blocked URLs, Blocked Phrases/Sentences, Blocked Keywords)
   // Always take highest priority whenever customRulesEnabled is active, regardless of category mode.
   if (policy.customRulesEnabled) {
-    const candidateUrls =
-      policy.blockedUrls.length > 0 ||
-      policy.blockedKeywords.some(looksLikeUrlOrDomainRule) ||
-      policy.blockedPhrases.some(looksLikeUrlOrDomainRule)
-        ? collectCandidateUrls(input)
-        : [];
-
     for (const blockedUrl of policy.blockedUrls) {
       if (matchesBlockedUrlRule(blockedUrl, candidateUrls, input.uploader)) {
         return {
@@ -925,32 +936,36 @@ export function evaluateVideoPolicy(
     };
   }
 
-  // 4. Explicit custom allowed keywords (can allow a video in allowlist mode or exempt from a blocked category)
-  const matchedAllowedKeyword = policy.allowedKeywords.find((kw) => matchesTermOrSentence(norm, collapsed, kw));
+  // 4. Explicit custom allowlist rules (Allowed URLs, Allowed Phrases, Allowed Keywords)
+  // Can allow a video in allowlist mode or exempt it from a blocked category.
+  // Core Islamic content safety and explicit custom block rules above ALWAYS remain enforced.
+  const matchedAllowedRule =
+    policy.customRulesEnabled &&
+    (policy.allowedUrls.some((u) => matchesBlockedUrlRule(u, candidateUrls, input.uploader)) ||
+      policy.allowedPhrases.some((p) => matchesTermOrSentence(norm, collapsed, p, candidateUrls, input.uploader)) ||
+      policy.allowedKeywords.some((kw) => matchesTermOrSentence(norm, collapsed, kw, candidateUrls, input.uploader)));
+
+  if (matchedAllowedRule) {
+    return { allowed: true, detectedCategories };
+  }
 
   if (policy.mode === "blocklist") {
-    if (!matchedAllowedKeyword) {
-      const blockedCat = detectedCategories.find((cat) => policy.categories[cat] === false);
-      if (blockedCat) {
-        const label = getCategoryLabel(blockedCat);
-        return {
-          allowed: false,
-          policyType: "category_blocked",
-          matchedCategory: blockedCat,
-          matchedCategoryLabel: label,
-          detectedCategories,
-          reason: `${policy.customBlockMessage} (النوع غير المسموح: ${label}).`,
-        };
-      }
+    const blockedCat = detectedCategories.find((cat) => policy.categories[cat] === false);
+    if (blockedCat) {
+      const label = getCategoryLabel(blockedCat);
+      return {
+        allowed: false,
+        policyType: "category_blocked",
+        matchedCategory: blockedCat,
+        matchedCategoryLabel: label,
+        detectedCategories,
+        reason: `${policy.customBlockMessage} (النوع غير المسموح: ${label}).`,
+      };
     }
     return { allowed: true, detectedCategories };
   }
 
-  // 5. "allowlist" mode: ONLY allow videos matching an enabled category or an allowed keyword
-  if (matchedAllowedKeyword) {
-    return { allowed: true, detectedCategories };
-  }
-
+  // 5. "allowlist" mode: ONLY allow videos matching an enabled category or custom allowlist
   // If a detected category is explicitly disabled, reject immediately even at url_only stage
   const disabledDetected = detectedCategories.find((cat) => policy.categories[cat] === false);
   if (disabledDetected) {
@@ -975,12 +990,14 @@ export function evaluateVideoPolicy(
     return { allowed: true, detectedCategories };
   }
 
+  const hasCustomAllowEntries =
+    policy.allowedUrls.length > 0 || policy.allowedPhrases.length > 0 || policy.allowedKeywords.length > 0;
   const allowedLabels = VIDEO_CATEGORY_CATALOG.filter((c) => policy.categories[c.key]).map((c) => c.label);
   const allowedSummary =
     allowedLabels.length > 0
       ? `الأنواع المسموحة حاليًا: ${allowedLabels.slice(0, 4).join("، ")}${allowedLabels.length > 4 ? "…" : ""}.`
-      : policy.allowedKeywords.length > 0
-        ? `التحميل محصور في الكلمات المسموحة من الإدارة فقط.`
+      : hasCustomAllowEntries
+        ? `التحميل محصور في قائمة المسموحات المعتمدة من الإدارة فقط.`
         : "لا توجد أنواع فيديوهات مفعّلة حاليًا من الإدارة.";
 
   return {

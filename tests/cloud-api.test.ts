@@ -536,5 +536,39 @@ describe("cloud-api unified security, ads approval, inbox, broadcasts, devices, 
     expect(blockedUrlData.ok).toBe(false);
     expect(blockedUrlData.policyBlocked).toBe(true);
     expect(blockedUrlData.policyType).toBe("url_blocked");
+
+    // Admin adds allowedUrls & allowedPhrases without resending blockedUrls/categories -> everything preserved!
+    const allowSave = await fetch(`${baseUrl}/api/admin/video-policy`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        allowedUrls: ["https://youtu.be/song123"],
+        allowedPhrases: ["عبارة مسموحة للاختبار"],
+      }),
+    });
+    expect(allowSave.status).toBe(200);
+    const allowJson = (await allowSave.json()) as {
+      ok: boolean;
+      videoPolicy: {
+        categories: { music: boolean };
+        blockedUrls: string[];
+        blockedPhrases: string[];
+        allowedUrls: string[];
+        allowedPhrases: string[];
+      };
+    };
+    expect(allowJson.ok).toBe(true);
+    expect(allowJson.videoPolicy.categories.music).toBe(false);
+    expect(allowJson.videoPolicy.blockedUrls).toContain("https://youtu.be/quran456?si=abc");
+    expect(allowJson.videoPolicy.blockedPhrases).toContain("عبارة ممنوعة للاختبار");
+    expect(allowJson.videoPolicy.allowedUrls).toContain("https://youtu.be/song123");
+    expect(allowJson.videoPolicy.allowedPhrases).toContain("عبارة مسموحة للاختبار");
+
+    // Previously category-blocked music video song123 is now allowed via allowedUrls
+    const allowedSongInspect = await fetch(
+      `${baseUrl}/api/inspect?url=${encodeURIComponent("https://www.youtube.com/watch?v=song123")}`,
+    );
+    const allowedSongData = (await allowedSongInspect.json()) as { ok: boolean; title?: string };
+    expect(allowedSongData.ok).toBe(true);
   });
 });

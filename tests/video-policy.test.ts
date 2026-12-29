@@ -325,6 +325,84 @@ describe("admin video download policy engine", () => {
     expect(enPhrase.policyType).toBe("phrase_blocked");
   });
 
+  it("allows specific URLs, channels, and phrases to bypass category blocks and allowlist mode while explicit blocks remain enforced", () => {
+    const policy = normalizeVideoDownloadPolicy({
+      ...DEFAULT_VIDEO_DOWNLOAD_POLICY,
+      mode: "allowlist",
+      categories: {
+        religious: true,
+        educational: false,
+        news: false,
+        sports: false,
+        comedy: false,
+        gaming: false,
+        music: false,
+        movies: false,
+        shorts: false,
+        live: false,
+      },
+      allowedUrls: [
+        "https://youtu.be/SafeMusic01?si=xyz",
+        "youtube.com/@TrustedTeacher",
+      ],
+      allowedPhrases: [
+        "دورة تعلم البرمجة",
+      ],
+      blockedKeywords: ["ممنوع"],
+      blockedUrls: ["https://youtu.be/AlwaysBan99"],
+    });
+
+    // Specific video URL in allowedUrls passes even when music category is disabled & url_only stage
+    const allowedVideo = evaluateVideoPolicy(
+      { url: "https://www.youtube.com/watch?v=SafeMusic01", title: "أغنية أطفال", stage: "full" },
+      policy,
+    );
+    expect(allowedVideo.allowed).toBe(true);
+
+    // Channel in allowedUrls passes via uploaderUrl
+    const allowedChannel = evaluateVideoPolicy(
+      {
+        url: "https://youtu.be/lesson77",
+        uploaderUrl: "https://www.youtube.com/@TrustedTeacher",
+        title: "فيديو عام",
+        stage: "full",
+      },
+      policy,
+    );
+    expect(allowedChannel.allowed).toBe(true);
+
+    // Phrase in allowedPhrases passes even though educational category is disabled
+    const allowedPhrase = evaluateVideoPolicy(
+      {
+        url: "https://youtu.be/code12",
+        title: "دورة تعلم البرمجة للمبتدئين",
+        stage: "full",
+      },
+      policy,
+    );
+    expect(allowedPhrase.allowed).toBe(true);
+
+    // Explicit blockedKeyword still beats allowedPhrase
+    const allowedPlusBlocked = evaluateVideoPolicy(
+      {
+        url: "https://youtu.be/code13",
+        title: "دورة تعلم البرمجة محتوى ممنوع",
+        stage: "full",
+      },
+      policy,
+    );
+    expect(allowedPlusBlocked.allowed).toBe(false);
+    expect(allowedPlusBlocked.policyType).toBe("keyword_blocked");
+
+    // Unlisted video in allowlist mode is still blocked
+    const unlisted = evaluateVideoPolicy(
+      { url: "https://youtu.be/random1", title: "مقطع عادي", stage: "full" },
+      policy,
+    );
+    expect(unlisted.allowed).toBe(false);
+    expect(unlisted.policyType).toBe("not_in_allowlist");
+  });
+
   it("never weakens core Islamic content safety checks even if allowedKeywords includes a term", () => {
     const safety = checkContentSafety({
       url: "https://www.youtube.com/watch?v=999",

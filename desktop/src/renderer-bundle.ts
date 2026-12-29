@@ -643,7 +643,9 @@ function renderAdminVideoPolicy() {
   el<HTMLTextAreaElement>("pcVpBlockedUrls").value = (vp.blockedUrls || []).join("\n");
   el<HTMLTextAreaElement>("pcVpBlockedKw").value = (vp.blockedKeywords || []).join("، ");
   el<HTMLTextAreaElement>("pcVpBlockedPhrases").value = (vp.blockedPhrases || []).join("\n");
+  el<HTMLTextAreaElement>("pcVpAllowedUrls").value = (vp.allowedUrls || []).join("\n");
   el<HTMLTextAreaElement>("pcVpAllowedKw").value = (vp.allowedKeywords || []).join("، ");
+  el<HTMLTextAreaElement>("pcVpAllowedPhrases").value = (vp.allowedPhrases || []).join("\n");
   el<HTMLInputElement>("pcVpBlockMsg").value = vp.customBlockMessage || "";
 
   const grid = el("pcVpCategoriesGrid");
@@ -692,7 +694,9 @@ function collectAdminVideoPolicy(): VideoDownloadPolicy {
     blockedUrls: parseBlockedUrlsInput(el<HTMLTextAreaElement>("pcVpBlockedUrls").value),
     blockedKeywords: parseKeywordsInput(el<HTMLTextAreaElement>("pcVpBlockedKw").value),
     blockedPhrases: parsePhrasesInput(el<HTMLTextAreaElement>("pcVpBlockedPhrases").value),
+    allowedUrls: parseBlockedUrlsInput(el<HTMLTextAreaElement>("pcVpAllowedUrls").value),
     allowedKeywords: parseKeywordsInput(el<HTMLTextAreaElement>("pcVpAllowedKw").value),
+    allowedPhrases: parsePhrasesInput(el<HTMLTextAreaElement>("pcVpAllowedPhrases").value),
     customBlockMessage: el<HTMLInputElement>("pcVpBlockMsg").value.trim(),
   };
 }

@@ -443,7 +443,7 @@
                 <div class="row-between">
                   <strong style="font-size:14px;color:#991b1b">قائمة المنع المخصصة (روابط · كلمات · جمل)</strong>
                   <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:800;cursor:pointer">
-                    <input type="checkbox" id="pcVpCustomEnabled" checked /> تفعيل قائمة المنع المخصصة
+                    <input type="checkbox" id="pcVpCustomEnabled" checked /> تفعيل قائمة المنع والمسموحات
                   </label>
                 </div>
                 <textarea id="pcVpBlockedUrls" class="input" rows="2" dir="ltr" placeholder="روابط ممنوعة (رابط فيديو أو قناة أو موقع في كل سطر: https://youtu.be/... أو youtube.com/@channel أو @account)"></textarea>
@@ -451,10 +451,18 @@
                   <textarea id="pcVpBlockedKw" class="input" rows="2" placeholder="كلمات ممنوعة (مفصولة بفاصلة: مهرجانات، مقالب، ريمكس)"></textarea>
                   <textarea id="pcVpBlockedPhrases" class="input" rows="2" placeholder="جمل وعبارات ممنوعة (جملة كاملة في كل سطر)"></textarea>
                 </div>
-                <textarea id="pcVpAllowedKw" class="input" rows="2" placeholder="كلمات مسموحة مخصصة (اختياري: قرآن، شرح، محاضرة)"></textarea>
+              </div>
+              <div style="border-top:1px solid var(--line);padding-top:10px;margin-top:4px;display:flex;flex-direction:column;gap:8px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:10px">
+                <strong style="font-size:14px;color:#0f6656">قائمة المسموحات المخصصة (روابط · كلمات · جمل)</strong>
+                <span class="muted">تُستثنى العناصر المضافة هنا من حظر التصنيفات ووضع «السماح فقط بالمفعّل»، مع بقاء فلتر الحماية الشرعية والممنوعات الصريحة مفعّلة دائمًا.</span>
+                <textarea id="pcVpAllowedUrls" class="input" rows="2" dir="ltr" placeholder="روابط مسموحة (رابط فيديو أو قناة أو موقع في كل سطر: https://youtu.be/... أو youtube.com/@channel أو @account)"></textarea>
+                <div class="url-row">
+                  <textarea id="pcVpAllowedKw" class="input" rows="2" placeholder="كلمات مسموحة (مفصولة بفاصلة: قرآن، شرح، محاضرة)"></textarea>
+                  <textarea id="pcVpAllowedPhrases" class="input" rows="2" placeholder="جمل وعبارات مسموحة (جملة كاملة في كل سطر)"></textarea>
+                </div>
               </div>
               <input id="pcVpBlockMsg" class="input" placeholder="رسالة المنع التي تظهر للمستخدم..." />
-              <button id="savePcVpBtn" class="btn btn-primary" style="align-self:flex-start">حفظ سياسة الفيديوهات وقائمة المنع وتطبيقها فورًا</button>
+              <button id="savePcVpBtn" class="btn btn-primary" style="align-self:flex-start">حفظ سياسة الفيديوهات وقائمة المنع والمسموحات فورًا</button>
             </div>
 
             <!-- Admin: Ads Management -->

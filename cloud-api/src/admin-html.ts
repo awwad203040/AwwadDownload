@@ -60,7 +60,7 @@ export const ADMIN_WEB_HTML = `<!doctype html>
   <div id="panel" style="display:none">
     <div class="tabs">
       <button class="tab active" data-tab="ads" onclick="switchTab('ads')">الإعلانات والبنرات</button>
-      <button class="tab" data-tab="blocklist" onclick="switchTab('blocklist')">قائمة المنع (روابط وكلمات وجمل)</button>
+      <button class="tab" data-tab="blocklist" onclick="switchTab('blocklist')">قائمة المنع والمسموحات</button>
       <button class="tab" data-tab="items" onclick="switchTab('items')">الأزرار المخصصة</button>
       <button class="tab" data-tab="app" onclick="switchTab('app')">إعدادات التطبيق</button>
       <button class="tab" data-tab="security" onclick="switchTab('security')">الأمان</button>
@@ -148,20 +148,36 @@ export const ADMIN_WEB_HTML = `<!doctype html>
       <div class="card">
         <div class="header">
           <div>
-            <h2>قائمة المنع المخصصة (روابط · كلمات · جمل)</h2>
-            <div class="sub">أضف روابط فيديوهات أو قنوات أو مواقع، أو كلمات، أو جمل وعبارات لمنع تحميلها فورًا على الموبايل والكمبيوتر مع الحفاظ على جميع إعداداتك.</div>
+            <h2>قائمة المنع والمسموحات (روابط · كلمات · جمل)</h2>
+            <div class="sub">أضف روابط فيديوهات أو قنوات أو مواقع، أو كلمات، أو جمل وعبارات لمنعها أو السماح بها فورًا على الموبايل والكمبيوتر مع الحفاظ على جميع إعداداتك.</div>
           </div>
-          <label class="check"><input type="checkbox" id="vpCustomEnabled" checked /> تفعيل قائمة المنع المخصصة</label>
+          <label class="check"><input type="checkbox" id="vpCustomEnabled" checked /> تفعيل قائمة المنع والمسموحات</label>
         </div>
-        <label style="margin-top:12px">١. روابط ممنوعة (رابط فيديو، قناة/حساب مثل youtube.com/@channel أو @account، أو موقع كامل — رابط في كل سطر)</label>
-        <textarea id="vpBlockedUrls" rows="3" dir="ltr" placeholder="https://youtu.be/...&#10;youtube.com/@channel&#10;@account"></textarea>
-        <label>٢. كلمات ممنوعة (مفصولة بفاصلة أو سطر جديد)</label>
-        <textarea id="vpBlockedKw" rows="2" placeholder="مثال: مهرجانات، مقالب، ريمكس"></textarea>
-        <label>٣. جمل وعبارات ممنوعة (جملة كاملة في كل سطر)</label>
-        <textarea id="vpBlockedPhrases" rows="3" placeholder="مثال: مشهد محذوف من الفيلم&#10;لا يصلح للصغار"></textarea>
-        <label>رسالة المنع التي تظهر للمستخدم</label>
+
+        <div style="border:1px solid #fecaca;background:#fff5f5;border-radius:12px;padding:12px;margin-top:12px">
+          <h2 style="color:#b42318;margin:0 0 6px">أولاً: قائمة المنع</h2>
+          <label>١. روابط ممنوعة (رابط فيديو، قناة/حساب مثل youtube.com/@channel أو @account، أو موقع كامل — رابط في كل سطر)</label>
+          <textarea id="vpBlockedUrls" rows="3" dir="ltr" placeholder="https://youtu.be/...&#10;youtube.com/@channel&#10;@account"></textarea>
+          <label>٢. كلمات ممنوعة (مفصولة بفاصلة أو سطر جديد)</label>
+          <textarea id="vpBlockedKw" rows="2" placeholder="مثال: مهرجانات، مقالب، ريمكس"></textarea>
+          <label>٣. جمل وعبارات ممنوعة (جملة كاملة في كل سطر)</label>
+          <textarea id="vpBlockedPhrases" rows="3" placeholder="مثال: مشهد محذوف من الفيلم&#10;لا يصلح للصغار"></textarea>
+        </div>
+
+        <div style="border:1px solid #bbf7d0;background:#f0fdf4;border-radius:12px;padding:12px;margin-top:12px">
+          <h2 style="color:#0f5c4e;margin:0 0 6px">ثانيًا: قائمة المسموحات</h2>
+          <div class="sub" style="margin-bottom:6px">تُستثنى العناصر المضافة هنا من حظر التصنيفات ووضع «السماح فقط بالمفعّل»، مع بقاء فلتر الحماية الشرعية والممنوعات الصريحة مفعّلة دائمًا.</div>
+          <label>١. روابط مسموحة (رابط فيديو، قناة/حساب، أو موقع كامل — رابط في كل سطر)</label>
+          <textarea id="vpAllowedUrls" rows="3" dir="ltr" placeholder="https://youtu.be/...&#10;youtube.com/@channel&#10;@account"></textarea>
+          <label>٢. كلمات مسموحة (مفصولة بفاصلة أو سطر جديد)</label>
+          <textarea id="vpAllowedKw" rows="2" placeholder="مثال: قرآن، شرح، محاضرة، درس"></textarea>
+          <label>٣. جمل وعبارات مسموحة (جملة كاملة في كل سطر)</label>
+          <textarea id="vpAllowedPhrases" rows="3" placeholder="مثال: دورة تعلم البرمجة للمبتدئين&#10;تفسير سورة الكهف"></textarea>
+        </div>
+
+        <label style="margin-top:12px">رسالة المنع التي تظهر للمستخدم</label>
         <input id="vpBlockMsg" placeholder="تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا حسب إعدادات إدارة التطبيق." />
-        <div style="margin-top:12px"><button onclick="saveVideoPolicy()">حفظ وتفعيل قائمة المنع فورًا</button></div>
+        <div style="margin-top:12px"><button onclick="saveVideoPolicy()">حفظ وتفعيل قائمة المنع والمسموحات فورًا</button></div>
       </div>
     </div>
 
@@ -245,11 +261,9 @@ export const ADMIN_WEB_HTML = `<!doctype html>
           <label class="check"><input type="checkbox" id="vpCat_shorts" /> مقاطع قصيرة (Shorts/Reels)</label>
           <label class="check"><input type="checkbox" id="vpCat_live" /> بث مباشر (Live)</label>
         </div>
-        <label>كلمات مفتاحية مسموحة مخصصة (اختياري)</label>
-        <textarea id="vpAllowedKw" placeholder="مثال: قرآن، شرح، محاضرة، درس"></textarea>
         <div class="row" style="margin-top:12px">
           <button onclick="saveVideoPolicy()">حفظ سياسة أنواع الفيديوهات فورًا</button>
-          <button type="button" class="secondary" onclick="switchTab('blocklist')">إدارة الروابط والكلمات والجمل الممنوعة</button>
+          <button type="button" class="secondary" onclick="switchTab('blocklist')">إدارة قائمة المنع والمسموحات</button>
         </div>
       </div>
     </div>
@@ -378,7 +392,9 @@ function render() {
   document.getElementById("vpBlockedUrls").value = (vp.blockedUrls || []).join("\\n");
   document.getElementById("vpBlockedKw").value = (vp.blockedKeywords || []).join("، ");
   document.getElementById("vpBlockedPhrases").value = (vp.blockedPhrases || []).join("\\n");
+  document.getElementById("vpAllowedUrls").value = (vp.allowedUrls || []).join("\\n");
   document.getElementById("vpAllowedKw").value = (vp.allowedKeywords || []).join("، ");
+  document.getElementById("vpAllowedPhrases").value = (vp.allowedPhrases || []).join("\\n");
   document.getElementById("vpBlockMsg").value = vp.customBlockMessage || "";
   const ads = state.ads || [];
   document.getElementById("adsCount").textContent = ads.length;
@@ -464,7 +480,9 @@ function collectVideoPolicy() {
     blockedUrls: document.getElementById("vpBlockedUrls").value,
     blockedKeywords: document.getElementById("vpBlockedKw").value,
     blockedPhrases: document.getElementById("vpBlockedPhrases").value,
+    allowedUrls: document.getElementById("vpAllowedUrls").value,
     allowedKeywords: document.getElementById("vpAllowedKw").value,
+    allowedPhrases: document.getElementById("vpAllowedPhrases").value,
     customBlockMessage: document.getElementById("vpBlockMsg").value.trim(),
   };
 }
