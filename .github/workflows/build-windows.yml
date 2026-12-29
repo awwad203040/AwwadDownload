@@ -77,6 +77,52 @@ jobs:
           }
           Write-Host "Built $($exe.FullName) ($([Math]::Round($exe.Length / 1MB, 2)) MB)"
 
+      - name: Generate desktop auto-update manifest & OTA assets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setupPath = "desktop/release/AwwadDownload-PC-Setup.exe"
+          $rendererSrc = "desktop/dist/renderer.js"
+          $htmlSrc = "desktop/renderer/index.html"
+          $mainSrc = "desktop/dist/main.cjs"
+          $preloadSrc = "desktop/dist/preload.cjs"
+
+          $otaRenderer = "desktop/release/desktop-ota-renderer.js"
+          $otaHtml = "desktop/release/desktop-ota-index.html"
+          Copy-Item -Path $rendererSrc -Destination $otaRenderer -Force
+          Copy-Item -Path $htmlSrc -Destination $otaHtml -Force
+
+          $pkg = Get-Content "desktop/package.json" -Raw | ConvertFrom-Json
+          $version = [string]$pkg.version
+          $sha = "${{ github.sha }}"
+          $shortSha = $sha.Substring(0, [Math]::Min(7, $sha.Length))
+          $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          $buildId = "$shortSha-$epoch"
+          $baseUrl = "https://github.com/${{ github.repository }}/releases/download/windows-pc"
+
+          $manifest = [ordered]@{
+            buildId = $buildId
+            version = $version
+            minShellVersion = $version
+            commitSha = $sha
+            createdAt = (Get-Date).ToUniversalTime().ToString("o")
+            mainSha256 = (Get-FileHash $mainSrc -Algorithm SHA256).Hash.ToLowerInvariant()
+            preloadSha256 = (Get-FileHash $preloadSrc -Algorithm SHA256).Hash.ToLowerInvariant()
+            rendererSha256 = (Get-FileHash $otaRenderer -Algorithm SHA256).Hash.ToLowerInvariant()
+            htmlSha256 = (Get-FileHash $otaHtml -Algorithm SHA256).Hash.ToLowerInvariant()
+            installerUrl = "$baseUrl/AwwadDownload-PC-Setup.exe"
+            installerSha256 = (Get-FileHash $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            installerSize = (Get-Item $setupPath).Length
+            otaBundleUrl = "$baseUrl/desktop-ota-renderer.js"
+            otaBundleSha256 = (Get-FileHash $otaRenderer -Algorithm SHA256).Hash.ToLowerInvariant()
+            otaHtmlUrl = "$baseUrl/desktop-ota-index.html"
+            otaHtmlSha256 = (Get-FileHash $otaHtml -Algorithm SHA256).Hash.ToLowerInvariant()
+          }
+          $manifestPath = "desktop/release/desktop-ota-manifest.json"
+          $jsonText = $manifest | ConvertTo-Json -Depth 5
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) $manifestPath), $jsonText, (New-Object System.Text.UTF8Encoding($false)))
+          Write-Host "Generated $manifestPath for buildId=$buildId"
+
       - name: Publish to dedicated windows-pc GitHub Release (without touching Android latest)
         shell: pwsh
         env:
@@ -85,10 +131,14 @@ jobs:
           $ErrorActionPreference = "Stop"
           $tag = "windows-pc"
           $setupPath = "desktop/release/AwwadDownload-PC-Setup.exe"
+          $manifestPath = "desktop/release/desktop-ota-manifest.json"
+          $otaRenderer = "desktop/release/desktop-ota-renderer.js"
+          $otaHtml = "desktop/release/desktop-ota-index.html"
           $notes = @(
-            "**عواد تحميل للكمبيوتر (Windows 64-bit Installer)**",
+            "**عواد تحميل للكمبيوتر (Windows 64-bit Installer + Auto-Update)**",
             "",
-            "- مثبت ويندوز كامل (**AwwadDownload-PC-Setup.exe**): يثبّت البرنامج على الجهاز، ويضيف اختصارًا على سطح المكتب وفي قائمة ابدأ (Start Menu)، ويظهر داخل **قائمة البرامج المثبتة** مع إمكانية اختيار مجلد التثبيت وإلغاء التثبيت بسهولة.",
+            "- مثبت ويندوز كامل (**AwwadDownload-PC-Setup.exe**): يثبّت البرنامج على الجهاز، ويضيف اختصارًا على سطح المكتب وفي قائمة ابدأ (Start Menu)، ويظهر داخل **قائمة البرامج المثبتة** مع التحديث التلقائي الداخلي.",
+            "- يدعم التحديث التلقائي للواجهة والمحرك والبرنامج بالكامل مع الحفاظ على جميع إعدادات المستخدم وتفعيله.",
             "- يتضمن محركي yt-dlp.exe وffmpeg.exe مدمجين لتحميل الفيديوهات والصوتيات بأعلى جودة من يوتيوب وتيك توك وإنستجرام وفيسبوك وإكس.",
             "- مرتبط مباشرةً بنفس السيرفر والإعلانات وصندوق التواصل ولوحة المسؤول دون تغيير أي إعداد في نسخة الأندرويد.",
             "",
@@ -102,11 +152,11 @@ jobs:
           $ErrorActionPreference = "Stop"
 
           if ($exists) {
-            gh release upload $tag $setupPath --repo ${{ github.repository }} --clobber
+            gh release upload $tag $setupPath $otaRenderer $otaHtml $manifestPath --repo ${{ github.repository }} --clobber
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             gh release edit $tag --repo ${{ github.repository }} --title "عواد تحميل للكمبيوتر (Windows)" --notes $notes --latest=false
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            gh release create $tag $setupPath --repo ${{ github.repository }} --target ${{ github.sha }} --title "عواد تحميل للكمبيوتر (Windows)" --notes $notes --latest=false
+            gh release create $tag $setupPath $otaRenderer $otaHtml $manifestPath --repo ${{ github.repository }} --target ${{ github.sha }} --title "عواد تحميل للكمبيوتر (Windows)" --notes $notes --latest=false
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

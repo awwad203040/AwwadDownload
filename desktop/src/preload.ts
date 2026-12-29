@@ -21,6 +21,14 @@ contextBridge.exposeInMainWorld("awwadPC", {
   cancelDownload: () => ipcRenderer.invoke("video:cancel"),
   importLocalVideo: () => ipcRenderer.invoke("video:importLocal"),
   updateEngine: () => ipcRenderer.invoke("engine:update"),
+  checkAppUpdate: () => ipcRenderer.invoke("app-update:check"),
+  applyAppUpdate: () => ipcRenderer.invoke("app-update:apply"),
+  getAppUpdateStatus: () => ipcRenderer.invoke("app-update:getStatus"),
+  onAppUpdateStatus: (cb: (status: Record<string, unknown>) => void) => {
+    const listener = (_event: unknown, status: Record<string, unknown>) => cb(status);
+    ipcRenderer.on("app-update:status", listener);
+    return () => ipcRenderer.removeListener("app-update:status", listener);
+  },
   onDownloadProgress: (cb: (data: { percent: number; line: string }) => void) => {
     const listener = (_event: unknown, data: { percent: number; line: string }) => cb(data);
     ipcRenderer.on("download:progress", listener);

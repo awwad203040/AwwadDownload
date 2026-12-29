@@ -104,6 +104,10 @@ declare global {
         history?: HistoryItem[];
       }>;
       updateEngine(): Promise<{ ok: boolean; version?: string; error?: string }>;
+      checkAppUpdate(): Promise<{ status: string; progress?: number; message?: string; version?: string }>;
+      applyAppUpdate(): Promise<{ ok: boolean; applied?: string; error?: string }>;
+      getAppUpdateStatus(): Promise<{ status: string; progress?: number; message?: string; version?: string }>;
+      onAppUpdateStatus(cb: (status: { status: string; progress?: number; message?: string; version?: string }) => void): () => void;
       onDownloadProgress(cb: (data: { percent: number; line: string }) => void): () => void;
     };
   }
@@ -1499,6 +1503,105 @@ async function bootstrap() {
     }
     renderAdminActivations(cachedPcAdminActivations);
     el("savePcAgBtn").click();
+  });
+
+  const renderAppUpdateBanner = (st: { status: string; progress?: number; message?: string; version?: string }) => {
+    const banner = el("appUpdateBanner");
+    const text = el("appUpdateBannerText");
+    const applyBtn = el<HTMLButtonElement>("applyAppUpdateBtn");
+    const topBtn = el<HTMLButtonElement>("checkAppUpdateBtn");
+
+    if (st.status === "checking" || st.status === "downloading") {
+      banner.style.display = "flex";
+      banner.style.background = "#eff6ff";
+      banner.style.borderColor = "#93c5fd";
+      text.style.color = "#1e40af";
+      text.textContent = st.message || "جارٍ فحص وتنزيل التحديث...";
+      applyBtn.style.display = "none";
+      topBtn.disabled = true;
+      return;
+    }
+    topBtn.disabled = false;
+    if (st.status === "ota-ready") {
+      banner.style.display = "flex";
+      banner.style.background = "#ecfdf5";
+      banner.style.borderColor = "#6ee7b7";
+      text.style.color = "#065f46";
+      text.textContent = st.message || "تحديث جديد جاهز — اضغط لتطبيقه فورًا.";
+      applyBtn.style.display = "inline-flex";
+      applyBtn.textContent = "تطبيق التحديث الآن";
+      return;
+    }
+    if (st.status === "installer-ready") {
+      banner.style.display = "flex";
+      banner.style.background = "#ecfdf5";
+      banner.style.borderColor = "#34d399";
+      text.style.color = "#065f46";
+      text.textContent = st.message || "تم تحميل التحديث الكامل — سيُثبَّت عند الإغلاق أو اضغط الآن.";
+      applyBtn.style.display = "inline-flex";
+      applyBtn.textContent = "تثبيت وإعادة التشغيل الآن";
+      return;
+    }
+    if (st.status === "error") {
+      banner.style.display = "flex";
+      banner.style.background = "#fef2f2";
+      banner.style.borderColor = "#fca5a5";
+      text.style.color = "#991b1b";
+      text.textContent = st.message || "تعذّر فحص التحديثات.";
+      applyBtn.style.display = "none";
+      setTimeout(() => {
+        if (banner.style.background === "rgb(254, 242, 242)") banner.style.display = "none";
+      }, 6000);
+      return;
+    }
+    if (st.status === "up-to-date" && st.message) {
+      banner.style.display = "none";
+    }
+  };
+
+  window.awwadPC.onAppUpdateStatus(renderAppUpdateBanner);
+  void window.awwadPC.getAppUpdateStatus().then(renderAppUpdateBanner);
+
+  el("checkAppUpdateBtn").addEventListener("click", async () => {
+    const btn = el<HTMLButtonElement>("checkAppUpdateBtn");
+    btn.disabled = true;
+    const prev = btn.textContent || "تحديث";
+    btn.textContent = "جارٍ الفحص...";
+    try {
+      const [st] = await Promise.all([
+        window.awwadPC.checkAppUpdate(),
+        fetchPublicConfigAndSync(),
+        syncPcActivationStatus(),
+      ]);
+      renderAppUpdateBanner(st);
+      if (st.status === "up-to-date") {
+        const banner = el("appUpdateBanner");
+        const text = el("appUpdateBannerText");
+        banner.style.display = "flex";
+        banner.style.background = "#ecfdf5";
+        banner.style.borderColor = "#6ee7b7";
+        text.style.color = "#065f46";
+        text.textContent = st.message || "البرنامج محدّث إلى أحدث إصدار ✓";
+        el<HTMLButtonElement>("applyAppUpdateBtn").style.display = "none";
+        setTimeout(() => {
+          banner.style.display = "none";
+        }, 4000);
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  });
+
+  el("applyAppUpdateBtn").addEventListener("click", async () => {
+    const btn = el<HTMLButtonElement>("applyAppUpdateBtn");
+    btn.disabled = true;
+    btn.textContent = "جارٍ التطبيق...";
+    const res = await window.awwadPC.applyAppUpdate();
+    if (!res.ok) {
+      btn.disabled = false;
+      btn.textContent = "إعادة المحاولة";
+    }
   });
 
   await Promise.all([fetchPublicConfigAndSync(), syncPcActivationStatus(), refreshCommunity(false)]);

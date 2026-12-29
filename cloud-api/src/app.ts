@@ -336,6 +336,7 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
     | { expiresAt: number; missing: true }
   >();
   const privateAssetIndex = new Map<string, { apiUrl: string; contentType: string; expiresAt: number }>();
+  let desktopManifestCache: { expiresAt: number; payload: Record<string, unknown> } | { expiresAt: number; missing: true } | null = null;
   const githubReleaseLatest = `https://github.com/${cfg.repo}/releases/latest/download`;
 
   function putMediaCache(fileId: string, mimeType: string, bytes: Buffer): void {
@@ -1334,6 +1335,83 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
         });
         res.end();
         return;
+      }
+
+      if (pathname === "/api/desktop/updates" && method === "GET") {
+        const nowMs = now();
+        if (desktopManifestCache && desktopManifestCache.expiresAt > nowMs) {
+          if ("missing" in desktopManifestCache) {
+            sendJson(res, 404, { ok: false, error: "لا يوجد بيان تحديث متاح لبرنامج الكمبيوتر حاليًا." });
+            return;
+          }
+          res.writeHead(200, {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+          });
+          res.end(JSON.stringify(desktopManifestCache.payload));
+          return;
+        }
+        try {
+          let rawText = "";
+          if (cfg.githubOtaToken) {
+            const releaseRes = await doFetch(`https://api.github.com/repos/${cfg.repo}/releases/tags/windows-pc`, {
+              headers: {
+                Authorization: `Bearer ${cfg.githubOtaToken}`,
+                Accept: "application/vnd.github+json",
+                "User-Agent": "AwwadDownload-CloudRun-OTA/1.0",
+              },
+              signal: AbortSignal.timeout(10_000),
+            });
+            if (releaseRes.ok) {
+              const releaseData = (await releaseRes.json()) as {
+                assets?: Array<{ name: string; url: string }>;
+              };
+              const mAsset = (releaseData.assets || []).find((a) => a.name === "desktop-ota-manifest.json");
+              if (mAsset) {
+                const assetRes = await doFetch(mAsset.url, {
+                  headers: {
+                    Authorization: `Bearer ${cfg.githubOtaToken}`,
+                    Accept: "application/octet-stream",
+                    "User-Agent": "AwwadDownload-CloudRun-OTA/1.0",
+                  },
+                  signal: AbortSignal.timeout(10_000),
+                });
+                if (assetRes.ok) rawText = await assetRes.text();
+              }
+            }
+          }
+          if (!rawText) {
+            const pubRes = await doFetch(
+              `https://github.com/${cfg.repo}/releases/download/windows-pc/desktop-ota-manifest.json?t=${nowMs}`,
+              {
+                headers: { "User-Agent": "AwwadDownload-CloudRun-OTA/1.0", Accept: "application/json" },
+                signal: AbortSignal.timeout(10_000),
+              },
+            );
+            if (!pubRes.ok) {
+              desktopManifestCache = { expiresAt: nowMs + 15_000, missing: true };
+              sendJson(res, 404, { ok: false, error: "لا يوجد بيان تحديث متاح لبرنامج الكمبيوتر حاليًا." });
+              return;
+            }
+            rawText = await pubRes.text();
+          }
+          const parsed = JSON.parse(rawText.replace(/^\uFEFF/, "")) as Record<string, unknown>;
+          if (typeof parsed.buildId !== "string" || !parsed.buildId.trim()) {
+            desktopManifestCache = { expiresAt: nowMs + 15_000, missing: true };
+            sendJson(res, 404, { ok: false, error: "بيان تحديث الكمبيوتر غير صالح." });
+            return;
+          }
+          desktopManifestCache = { expiresAt: nowMs + 30_000, payload: parsed };
+          res.writeHead(200, {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+          });
+          res.end(JSON.stringify(parsed));
+          return;
+        } catch {
+          sendJson(res, 502, { ok: false, error: "تعذّر الوصول إلى خادم تحديثات الكمبيوتر مؤقتًا." });
+          return;
+        }
       }
 
       if (pathname === "/api/health" && method === "GET") {

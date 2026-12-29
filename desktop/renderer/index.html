@@ -288,6 +288,7 @@
       </nav>
 
       <div class="top-actions">
+        <button id="checkAppUpdateBtn" class="chip-btn" title="فحص وتطبيق تحديثات البرنامج">تحديث</button>
         <button id="openFolderTopBtn" class="chip-btn">مجلد التحميلات</button>
       </div>
     </header>
@@ -296,6 +297,10 @@
       <div class="container">
         <!-- TAB 1: DOWNLOADER -->
         <section id="tab-download" class="tab-pane active">
+          <div id="appUpdateBanner" style="display:none;align-items:center;justify-content:space-between;gap:10px;background:#ecfdf5;border:1.5px solid #6ee7b7;border-radius:14px;padding:10px 14px;margin-bottom:4px;flex-wrap:wrap">
+            <span id="appUpdateBannerText" style="font-size:13px;font-weight:800;color:#065f46"></span>
+            <button type="button" id="applyAppUpdateBtn" class="btn btn-primary" style="display:none;padding:6px 14px;font-size:12.5px">تطبيق التحديث الآن</button>
+          </div>
           <div id="homeBroadcastBar" class="notice-bar" style="display:none"></div>
           <div id="homeAdSlot" class="ad-carousel"></div>
 

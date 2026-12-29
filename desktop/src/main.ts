@@ -14,6 +14,14 @@ import {
   normalizeAppControlConfig,
   type AppControlConfig,
 } from "../../shared/app-control";
+import {
+  decideDesktopUpdateAction,
+  isAllowedDesktopAssetUrl,
+  isValidSha256Hex,
+  sha256Buffer,
+  type DesktopBuildMeta,
+  type DesktopUpdateManifest,
+} from "./update-helpers";
 
 const API_BASE_URL = "https://awwad-download-api-546679920648.europe-west2.run.app";
 
@@ -215,8 +223,471 @@ function formatArgsForQuality(quality: string): string[] {
   return ["-f", "bv*+ba/b", "--merge-output-format", "mp4"];
 }
 
+type OtaMeta = {
+  buildId: string;
+  shellMainSha256: string;
+  shellPreloadSha256: string;
+  rendererSha256: string;
+  htmlSha256: string;
+  appliedAt: string;
+};
+
+type PendingInstallerMeta = {
+  buildId: string;
+  version: string;
+  mainSha256: string;
+  preloadSha256: string;
+  installerSha256: string;
+  filePath: string;
+  downloadedAt: string;
+};
+
+export type AppUpdateStatus = {
+  status: "idle" | "checking" | "up-to-date" | "downloading" | "ota-ready" | "installer-ready" | "error";
+  progress?: number;
+  message?: string;
+  buildId?: string;
+  version?: string;
+  checkedAt?: string;
+};
+
+const UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
+let updateCheckInFlight = false;
+let installerAlreadyLaunched = false;
+let currentUpdateStatus: AppUpdateStatus = { status: "idle" };
+let activeOtaMeta: OtaMeta | null = null;
+let pendingInstallerMeta: PendingInstallerMeta | null = null;
+
+function getBundledHtmlPath(): string {
+  return path.join(__dirname, "..", "renderer", "index.html");
+}
+
+function getBundledIconPath(): string {
+  return path.join(__dirname, "..", "assets", "icon.png");
+}
+
+function getOtaCurrentDir(): string {
+  return path.join(app.getPath("userData"), "ota", "current");
+}
+
+function getUpdatesDir(): string {
+  return path.join(app.getPath("userData"), "updates");
+}
+
+function readShellBuildMeta(): DesktopBuildMeta {
+  const metaPath = path.join(__dirname, "build-meta.json");
+  try {
+    if (fs.existsSync(metaPath)) {
+      const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8")) as Partial<DesktopBuildMeta>;
+      return {
+        version: typeof parsed.version === "string" ? parsed.version : app.getVersion(),
+        commitSha: typeof parsed.commitSha === "string" ? parsed.commitSha : "local",
+        builtAt: typeof parsed.builtAt === "string" ? parsed.builtAt : "",
+        mainSha256: typeof parsed.mainSha256 === "string" ? parsed.mainSha256 : "",
+        preloadSha256: typeof parsed.preloadSha256 === "string" ? parsed.preloadSha256 : "",
+        rendererSha256: typeof parsed.rendererSha256 === "string" ? parsed.rendererSha256 : "",
+        htmlSha256: typeof parsed.htmlSha256 === "string" ? parsed.htmlSha256 : "",
+      };
+    }
+  } catch {
+    // Fall back to empty hashes
+  }
+  return {
+    version: app.getVersion(),
+    commitSha: "local",
+    builtAt: "",
+    mainSha256: "",
+    preloadSha256: "",
+    rendererSha256: "",
+    htmlSha256: "",
+  };
+}
+
+function clearOtaCurrentDir(): void {
+  activeOtaMeta = null;
+  try {
+    fs.rmSync(getOtaCurrentDir(), { recursive: true, force: true });
+  } catch {
+    // Ignore cleanup error
+  }
+}
+
+function resolveInitialRendererHtmlPath(): { htmlPath: string; fromOta: boolean } {
+  const shellMeta = readShellBuildMeta();
+  const otaDir = getOtaCurrentDir();
+  const metaPath = path.join(otaDir, "ota-meta.json");
+  const htmlPath = path.join(otaDir, "renderer", "index.html");
+  const jsPath = path.join(otaDir, "dist", "renderer.js");
+
+  try {
+    if (fs.existsSync(metaPath) && fs.existsSync(htmlPath) && fs.existsSync(jsPath)) {
+      const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as OtaMeta;
+      const sameShell =
+        meta.shellMainSha256 === shellMeta.mainSha256 && meta.shellPreloadSha256 === shellMeta.preloadSha256;
+      const htmlHashOk =
+        isValidSha256Hex(meta.htmlSha256) &&
+        sha256Buffer(fs.readFileSync(htmlPath)).toLowerCase() === meta.htmlSha256.toLowerCase();
+      const jsHashOk =
+        isValidSha256Hex(meta.rendererSha256) &&
+        sha256Buffer(fs.readFileSync(jsPath)).toLowerCase() === meta.rendererSha256.toLowerCase();
+
+      if (sameShell && htmlHashOk && jsHashOk) {
+        activeOtaMeta = meta;
+        return { htmlPath, fromOta: true };
+      }
+      clearOtaCurrentDir();
+    }
+  } catch {
+    clearOtaCurrentDir();
+  }
+  return { htmlPath: getBundledHtmlPath(), fromOta: false };
+}
+
+function loadPendingInstallerMeta(): PendingInstallerMeta | null {
+  const metaPath = path.join(getUpdatesDir(), "pending-installer.json");
+  const shellMeta = readShellBuildMeta();
+  try {
+    if (!fs.existsSync(metaPath)) return null;
+    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as PendingInstallerMeta;
+    const alreadyApplied =
+      Boolean(shellMeta.mainSha256) &&
+      meta.mainSha256 === shellMeta.mainSha256 &&
+      meta.preloadSha256 === shellMeta.preloadSha256;
+    if (alreadyApplied || !meta.filePath || !fs.existsSync(meta.filePath)) {
+      try {
+        if (meta.filePath && fs.existsSync(meta.filePath)) fs.unlinkSync(meta.filePath);
+        fs.unlinkSync(metaPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      return null;
+    }
+    return meta;
+  } catch {
+    return null;
+  }
+}
+
+function emitUpdateStatus(next: AppUpdateStatus): void {
+  currentUpdateStatus = next;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("app-update:status", next);
+  }
+}
+
+async function fetchAllowedAsset(urlStr: string, timeoutMs: number): Promise<Response> {
+  let currentUrl = urlStr;
+  for (let hops = 0; hops < 6; hops += 1) {
+    if (!isAllowedDesktopAssetUrl(currentUrl)) {
+      throw new Error("رابط التحديث غير موثوق.");
+    }
+    const res = await fetch(currentUrl, {
+      redirect: "manual",
+      headers: { "User-Agent": "AwwadDownload-PC-AutoUpdater/1.0" },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location");
+      if (!loc) throw new Error("إعادة توجيه غير مكتملة أثناء تحميل التحديث.");
+      currentUrl = new URL(loc, currentUrl).toString();
+      continue;
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res;
+  }
+  throw new Error("تجاوز عدد إعادة التوجيه أثناء تحميل التحديث.");
+}
+
+async function downloadVerifiedBuffer(urlStr: string, expectedSha256: string, timeoutMs = 30_000): Promise<Buffer> {
+  const res = await fetchAllowedAsset(urlStr, timeoutMs);
+  const buf = Buffer.from(await res.arrayBuffer());
+  const actual = sha256Buffer(buf).toLowerCase();
+  if (!isValidSha256Hex(expectedSha256) || actual !== expectedSha256.toLowerCase()) {
+    throw new Error("فشل التحقق من سلامة ملف التحديث (SHA-256).");
+  }
+  return buf;
+}
+
+async function downloadVerifiedInstaller(
+  urlStr: string,
+  destPath: string,
+  expectedSha256: string,
+  expectedSize: number,
+  onProgress: (pct: number) => void,
+): Promise<void> {
+  const res = await fetchAllowedAsset(urlStr, 180_000);
+  const totalBytes = Number(res.headers.get("content-length") || expectedSize || 0);
+  if (!res.body) throw new Error("تعذّر قراءة بيانات ملف التثبيت.");
+
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  const tmpPath = `${destPath}.tmp`;
+  const writer = fs.createWriteStream(tmpPath);
+  const hash = crypto.createHash("sha256");
+  let downloaded = 0;
+  let lastPct = -1;
+
+  try {
+    const reader = res.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      hash.update(value);
+      downloaded += value.byteLength;
+      if (!writer.write(value)) {
+        await new Promise<void>((resolve) => writer.once("drain", resolve));
+      }
+      if (totalBytes > 0) {
+        const pct = Math.min(99, Math.round((downloaded / totalBytes) * 100));
+        if (pct >= lastPct + 2 || pct === 99) {
+          lastPct = pct;
+          onProgress(pct);
+        }
+      }
+    }
+    await new Promise<void>((resolve, reject) => {
+      writer.end((err?: Error | null) => (err ? reject(err) : resolve()));
+    });
+
+    const actualSha = hash.digest("hex").toLowerCase();
+    if (!isValidSha256Hex(expectedSha256) || actualSha !== expectedSha256.toLowerCase()) {
+      throw new Error("فشل التحقق من سلامة مثبت التحديث (SHA-256).");
+    }
+    if (expectedSize > 0 && downloaded !== expectedSize) {
+      throw new Error("حجم ملف التحديث غير مطابق.");
+    }
+    fs.renameSync(tmpPath, destPath);
+  } catch (err) {
+    try {
+      writer.destroy();
+    } catch {
+      // Ignore
+    }
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore
+    }
+    throw err;
+  }
+}
+
+function showUpdateNotification(title: string, body: string): void {
+  try {
+    if (Notification.isSupported()) {
+      new Notification({ title, body }).show();
+    }
+  } catch {
+    // Ignore OS notification errors
+  }
+}
+
+async function checkAndApplyDesktopUpdate(source: "auto" | "manual"): Promise<AppUpdateStatus> {
+  if (updateCheckInFlight) return currentUpdateStatus;
+  updateCheckInFlight = true;
+  if (source === "manual") {
+    emitUpdateStatus({ status: "checking", message: "جارٍ فحص التحديثات الجديدة..." });
+  }
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/desktop/updates?_t=${Date.now()}`, {
+      headers: { Accept: "application/json", "Cache-Control": "no-cache" },
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (res.status === 404) {
+      const upToDate: AppUpdateStatus = {
+        status: "up-to-date",
+        version: app.getVersion(),
+        message: "البرنامج محدّث إلى أحدث إصدار.",
+        checkedAt: new Date().toISOString(),
+      };
+      emitUpdateStatus(upToDate);
+      return upToDate;
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    const manifest = (await res.json()) as DesktopUpdateManifest;
+    const shellMeta = readShellBuildMeta();
+    const decision = decideDesktopUpdateAction({
+      shellMeta,
+      activeOtaRendererSha256: activeOtaMeta?.rendererSha256,
+      activeOtaHtmlSha256: activeOtaMeta?.htmlSha256,
+      manifest,
+    });
+
+    if (decision.kind === "none") {
+      const upToDate: AppUpdateStatus = {
+        status: "up-to-date",
+        buildId: manifest.buildId,
+        version: manifest.version,
+        message: "البرنامج محدّث إلى أحدث إصدار ✓",
+        checkedAt: new Date().toISOString(),
+      };
+      emitUpdateStatus(upToDate);
+      return upToDate;
+    }
+
+    if (decision.kind === "installer") {
+      if (process.platform !== "win32") {
+        const info: AppUpdateStatus = {
+          status: "up-to-date",
+          message: "يتوفر تحديث خاص بنظام Windows.",
+          checkedAt: new Date().toISOString(),
+        };
+        emitUpdateStatus(info);
+        return info;
+      }
+
+      if (pendingInstallerMeta && pendingInstallerMeta.buildId === manifest.buildId && fs.existsSync(pendingInstallerMeta.filePath)) {
+        const ready: AppUpdateStatus = {
+          status: "installer-ready",
+          buildId: manifest.buildId,
+          version: manifest.version,
+          progress: 100,
+          message: "يتوفر تحديث جديد جاهز — سيُثبَّت تلقائيًا عند إغلاق البرنامج أو اضغط للتثبيت الآن.",
+          checkedAt: new Date().toISOString(),
+        };
+        emitUpdateStatus(ready);
+        return ready;
+      }
+
+      const destPath = path.join(getUpdatesDir(), "AwwadDownload-PC-Setup.exe");
+      emitUpdateStatus({
+        status: "downloading",
+        buildId: manifest.buildId,
+        version: manifest.version,
+        progress: 1,
+        message: "جارٍ تحميل تحديث جديد للبرنامج تلقائيًا في الخلفية...",
+      });
+
+      await downloadVerifiedInstaller(
+        manifest.installerUrl,
+        destPath,
+        manifest.installerSha256,
+        Number(manifest.installerSize || 0),
+        (pct) => {
+          emitUpdateStatus({
+            status: "downloading",
+            buildId: manifest.buildId,
+            version: manifest.version,
+            progress: pct,
+            message: `جارٍ تحميل التحديث الجديد... ${pct}%`,
+          });
+        },
+      );
+
+      pendingInstallerMeta = {
+        buildId: manifest.buildId,
+        version: manifest.version,
+        mainSha256: manifest.mainSha256,
+        preloadSha256: manifest.preloadSha256,
+        installerSha256: manifest.installerSha256,
+        filePath: destPath,
+        downloadedAt: new Date().toISOString(),
+      };
+      fs.mkdirSync(getUpdatesDir(), { recursive: true });
+      fs.writeFileSync(
+        path.join(getUpdatesDir(), "pending-installer.json"),
+        JSON.stringify(pendingInstallerMeta, null, 2),
+        "utf8",
+      );
+
+      const ready: AppUpdateStatus = {
+        status: "installer-ready",
+        buildId: manifest.buildId,
+        version: manifest.version,
+        progress: 100,
+        message: "تم تحميل التحديث الجديد — اضغط «تثبيت وإعادة التشغيل» أو سيُثبَّت تلقائيًا عند الإغلاق.",
+        checkedAt: new Date().toISOString(),
+      };
+      emitUpdateStatus(ready);
+      showUpdateNotification("تحديث جديد جاهز — عواد تحميل للكمبيوتر", "تم تحميل التحديث تلقائيًا وسيُثبَّت عند إغلاق البرنامج.");
+      return ready;
+    }
+
+    // Instant lightweight OTA update (renderer.js + index.html)
+    emitUpdateStatus({
+      status: "downloading",
+      buildId: manifest.buildId,
+      version: manifest.version,
+      progress: 35,
+      message: "جارٍ تنزيل تحديث سريع للواجهة...",
+    });
+    const [jsBuf, htmlBuf] = await Promise.all([
+      downloadVerifiedBuffer(manifest.otaBundleUrl, manifest.otaBundleSha256, 25_000),
+      downloadVerifiedBuffer(manifest.otaHtmlUrl, manifest.otaHtmlSha256, 25_000),
+    ]);
+
+    const otaDir = getOtaCurrentDir();
+    const otaRendererDir = path.join(otaDir, "renderer");
+    const otaDistDir = path.join(otaDir, "dist");
+    const otaAssetsDir = path.join(otaDir, "assets");
+    fs.mkdirSync(otaRendererDir, { recursive: true });
+    fs.mkdirSync(otaDistDir, { recursive: true });
+    fs.mkdirSync(otaAssetsDir, { recursive: true });
+
+    const iconSrc = getBundledIconPath();
+    if (fs.existsSync(iconSrc)) {
+      fs.copyFileSync(iconSrc, path.join(otaAssetsDir, "icon.png"));
+    }
+    fs.writeFileSync(path.join(otaDistDir, "renderer.js"), jsBuf);
+    fs.writeFileSync(path.join(otaRendererDir, "index.html"), htmlBuf);
+
+    const nextOtaMeta: OtaMeta = {
+      buildId: manifest.buildId,
+      shellMainSha256: shellMeta.mainSha256,
+      shellPreloadSha256: shellMeta.preloadSha256,
+      rendererSha256: manifest.otaBundleSha256.toLowerCase(),
+      htmlSha256: manifest.otaHtmlSha256.toLowerCase(),
+      appliedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(path.join(otaDir, "ota-meta.json"), JSON.stringify(nextOtaMeta, null, 2), "utf8");
+    activeOtaMeta = nextOtaMeta;
+
+    const ready: AppUpdateStatus = {
+      status: "ota-ready",
+      buildId: manifest.buildId,
+      version: manifest.version,
+      progress: 100,
+      message: "تم تنزيل تحديث جديد بنجاح — اضغط «تطبيق التحديث الآن» لتفعيله فورًا.",
+      checkedAt: new Date().toISOString(),
+    };
+    emitUpdateStatus(ready);
+    showUpdateNotification("تحديث جديد جاهز — عواد تحميل للكمبيوتر", "اضغط لتطبيق التحديث فورًا بدون إعادة تثبيت.");
+    return ready;
+  } catch (err) {
+    const failed: AppUpdateStatus = {
+      status: "error",
+      message: err instanceof Error ? `تعذّر فحص التحديثات: ${err.message}` : "تعذّر فحص التحديثات.",
+      checkedAt: new Date().toISOString(),
+    };
+    if (source === "manual") emitUpdateStatus(failed);
+    return failed;
+  } finally {
+    updateCheckInFlight = false;
+  }
+}
+
+function launchPendingSilentInstaller(forceRunAfter: boolean): boolean {
+  if (process.platform !== "win32" || !pendingInstallerMeta || installerAlreadyLaunched) return false;
+  if (!pendingInstallerMeta.filePath || !fs.existsSync(pendingInstallerMeta.filePath)) return false;
+  try {
+    const args = forceRunAfter ? ["/S", "--force-run"] : ["/S"];
+    const child = spawn(pendingInstallerMeta.filePath, args, {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.unref();
+    installerAlreadyLaunched = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function createWindow() {
-  const iconPath = path.join(__dirname, "..", "assets", "icon.png");
+  const iconPath = getBundledIconPath();
+  const { htmlPath, fromOta } = resolveInitialRendererHtmlPath();
   mainWindow = new BrowserWindow({
     width: 1080,
     height: 760,
@@ -241,7 +712,16 @@ function createWindow() {
     return { action: "deny" };
   });
 
-  void mainWindow.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
+  if (fromOta) {
+    mainWindow.webContents.once("did-fail-load", () => {
+      clearOtaCurrentDir();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        void mainWindow.loadFile(getBundledHtmlPath());
+      }
+    });
+  }
+
+  void mainWindow.loadFile(htmlPath);
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -257,7 +737,25 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady().then(() => {
     app.setAppUserModelId("com.awwad.download.pc");
+    pendingInstallerMeta = loadPendingInstallerMeta();
     createWindow();
+    if (pendingInstallerMeta) {
+      emitUpdateStatus({
+        status: "installer-ready",
+        buildId: pendingInstallerMeta.buildId,
+        version: pendingInstallerMeta.version,
+        progress: 100,
+        message: "تم تحميل التحديث الجديد — اضغط «تثبيت وإعادة التشغيل» أو سيُثبَّت تلقائيًا عند الإغلاق.",
+      });
+    }
+    setTimeout(() => void checkAndApplyDesktopUpdate("auto"), 4000);
+    setInterval(() => void checkAndApplyDesktopUpdate("auto"), UPDATE_CHECK_INTERVAL_MS);
+  });
+
+  app.on("before-quit", () => {
+    if (pendingInstallerMeta && !activeDownloadProc && !installerAlreadyLaunched) {
+      launchPendingSilentInstaller(false);
+    }
   });
 
   app.on("window-all-closed", () => {
@@ -883,4 +1381,30 @@ ipcMain.handle("engine:update", async () => {
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "تعذّر تحديث محرك yt-dlp." };
   }
+});
+
+ipcMain.handle("app-update:getStatus", () => currentUpdateStatus);
+
+ipcMain.handle("app-update:check", async () => {
+  return await checkAndApplyDesktopUpdate("manual");
+});
+
+ipcMain.handle("app-update:apply", () => {
+  if (currentUpdateStatus.status === "ota-ready") {
+    const otaHtml = path.join(getOtaCurrentDir(), "renderer", "index.html");
+    if (mainWindow && !mainWindow.isDestroyed() && fs.existsSync(otaHtml)) {
+      void mainWindow.loadFile(otaHtml);
+      return { ok: true, applied: "ota" };
+    }
+    return { ok: false, error: "ملفات التحديث غير موجودة." };
+  }
+  if (currentUpdateStatus.status === "installer-ready" && pendingInstallerMeta) {
+    const launched = launchPendingSilentInstaller(true);
+    if (launched) {
+      setTimeout(() => app.quit(), 250);
+      return { ok: true, applied: "installer" };
+    }
+    return { ok: false, error: "تعذّر تشغيل مثبّت التحديث التلقائي." };
+  }
+  return { ok: false, error: "لا يوجد تحديث جاهز للتطبيق حاليًا." };
 });
