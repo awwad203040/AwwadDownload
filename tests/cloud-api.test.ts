@@ -426,7 +426,7 @@ describe("cloud-api unified security, ads approval, inbox, broadcasts, devices, 
       redirect: "manual",
     });
     expect(winRedirect.status).toBe(302);
-    expect(winRedirect.headers.get("location")).toContain("/releases/download/windows-pc/AwwadDownload-PC.exe");
+    expect(winRedirect.headers.get("location")).toContain("/releases/download/windows-pc/AwwadDownload-PC-Setup.exe");
 
     // WhatsApp crawler on /download/windows.exe receives the Windows logo Open Graph preview
     const waWinPreview = await fetch(`${baseUrl}/download/windows.exe`, {

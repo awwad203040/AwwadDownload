@@ -75,7 +75,7 @@ export function renderAppDownloadHtml(origin: string): string {
       1. اضغط على زر التحميل بالأعلى وانتظر اكتمال ملف <strong>Awwad.Download.apk</strong>.<br/>
       2. افتح الملف واضغط <strong>تثبيت</strong> (وإذا طلب الهاتف، اسمح بالتثبيت من هذا المصدر).<br/>
       3. تثبّت التطبيق مرة واحدة فقط، ويصلك أي تحديث مستقبلي تلقائيًا داخل التطبيق.<br/>
-      <strong>وللكمبيوتر (Windows):</strong> حمّل ملف <strong>AwwadDownload-PC.exe</strong> وشغّله مباشرة على جهازك.
+      <strong>وللكمبيوتر (Windows):</strong> حمّل ملف التثبيت <strong>AwwadDownload-PC-Setup.exe</strong> ثم افتحه واتبع خطوات التثبيت ليظهر البرنامج في قائمة البرامج وعلى سطح المكتب.
     </div>
   </main>
 </body>
@@ -132,7 +132,7 @@ export function renderWindowsDownloadHtml(origin: string): string {
     <img class="logo" src="${iconUrl}" alt="شعار عواد تحميل للكمبيوتر" width="126" height="126" />
     <h1>عواد تحميل للكمبيوتر</h1>
     <p class="desc">${description}</p>
-    <a class="btn" href="${winUrl}">تحميل نسخة Windows (.exe)</a>
+    <a class="btn" href="${winUrl}">تحميل مثبت Windows (.exe)</a>
     <a class="sub" href="${appUrl}">صفحة تحميل الأندرويد والكمبيوتر</a>
   </main>
 </body>

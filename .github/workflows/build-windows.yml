@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Windows Portable EXE (عواد تحميل للكمبيوتر)
+    name: Build Windows Installer (عواد تحميل للكمبيوتر)
     runs-on: windows-latest
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -62,17 +62,18 @@ jobs:
 
           Get-ChildItem desktop/bin | Format-Table Name, Length
 
-      - name: Build Windows portable executable
+      - name: Build Windows NSIS installer
         working-directory: desktop
         run: npm run dist:win
 
-      - name: Verify AwwadDownload-PC.exe output
+      - name: Verify AwwadDownload-PC-Setup.exe output
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $exe = Get-Item "desktop/release/AwwadDownload-PC.exe"
+          Get-ChildItem "desktop/release" | Format-Table Name, Length
+          $exe = Get-Item "desktop/release/AwwadDownload-PC-Setup.exe"
           if (-not $exe -or $exe.Length -lt 50000000) {
-            throw "AwwadDownload-PC.exe missing or unexpectedly small"
+            throw "AwwadDownload-PC-Setup.exe missing or unexpectedly small"
           }
           Write-Host "Built $($exe.FullName) ($([Math]::Round($exe.Length / 1MB, 2)) MB)"
 
@@ -83,11 +84,11 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $tag = "windows-pc"
-          $exePath = "desktop/release/AwwadDownload-PC.exe"
+          $setupPath = "desktop/release/AwwadDownload-PC-Setup.exe"
           $notes = @(
-            "**عواد تحميل للكمبيوتر (Windows 64-bit Portable)**",
+            "**عواد تحميل للكمبيوتر (Windows 64-bit Installer)**",
             "",
-            "- تشغيل مباشر بدون تثبيت معقّد (AwwadDownload-PC.exe).",
+            "- مثبت ويندوز كامل (**AwwadDownload-PC-Setup.exe**): يثبّت البرنامج على الجهاز، ويضيف اختصارًا على سطح المكتب وفي قائمة ابدأ (Start Menu)، ويظهر داخل **قائمة البرامج المثبتة** مع إمكانية اختيار مجلد التثبيت وإلغاء التثبيت بسهولة.",
             "- يتضمن محركي yt-dlp.exe وffmpeg.exe مدمجين لتحميل الفيديوهات والصوتيات بأعلى جودة من يوتيوب وتيك توك وإنستجرام وفيسبوك وإكس.",
             "- مرتبط مباشرةً بنفس السيرفر والإعلانات وصندوق التواصل ولوحة المسؤول دون تغيير أي إعداد في نسخة الأندرويد.",
             "",
@@ -101,11 +102,11 @@ jobs:
           $ErrorActionPreference = "Stop"
 
           if ($exists) {
-            gh release upload $tag $exePath --repo ${{ github.repository }} --clobber
+            gh release upload $tag $setupPath --repo ${{ github.repository }} --clobber
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             gh release edit $tag --repo ${{ github.repository }} --title "عواد تحميل للكمبيوتر (Windows)" --notes $notes --latest=false
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            gh release create $tag $exePath --repo ${{ github.repository }} --target ${{ github.sha }} --title "عواد تحميل للكمبيوتر (Windows)" --notes $notes --latest=false
+            gh release create $tag $setupPath --repo ${{ github.repository }} --target ${{ github.sha }} --title "عواد تحميل للكمبيوتر (Windows)" --notes $notes --latest=false
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

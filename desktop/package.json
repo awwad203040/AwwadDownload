@@ -6,7 +6,7 @@
   "main": "dist/main.cjs",
   "scripts": {
     "build:code": "node build.mjs",
-    "dist:win": "node build.mjs && electron-builder --win portable --x64"
+    "dist:win": "node build.mjs && electron-builder --win nsis --x64"
   },
   "devDependencies": {
     "electron": "35.1.5",
@@ -17,7 +17,7 @@
     "appId": "com.awwad.download.pc",
     "productName": "عواد تحميل للكمبيوتر",
     "executableName": "AwwadDownload-PC",
-    "artifactName": "AwwadDownload-PC.exe",
+    "artifactName": "AwwadDownload-PC-Setup.exe",
     "directories": {
       "output": "release"
     },
@@ -40,15 +40,28 @@
       "icon": "assets/icon.ico",
       "target": [
         {
-          "target": "portable",
+          "target": "nsis",
           "arch": [
             "x64"
           ]
         }
       ]
     },
-    "portable": {
-      "artifactName": "AwwadDownload-PC.exe",
+    "nsis": {
+      "artifactName": "AwwadDownload-PC-Setup.exe",
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "عواد تحميل للكمبيوتر",
+      "uninstallDisplayName": "عواد تحميل للكمبيوتر",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true,
       "unicode": true
     }
   }

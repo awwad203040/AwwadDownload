@@ -1125,7 +1125,7 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
         return;
       }
 
-      if ((pathname === "/download/windows.exe" || pathname === "/download/pc.exe") && (method === "GET" || method === "HEAD")) {
+      if ((pathname === "/download/windows.exe" || pathname === "/download/pc.exe" || pathname === "/download/setup.exe") && (method === "GET" || method === "HEAD")) {
         const ua = String(req.headers["user-agent"] || "");
         if (/whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|slackbot|discordbot|linkedinbot|skypeuripreview|viber|line-poker/i.test(ua)) {
           const origin = getRequestOrigin(req) || "https://awwad-download-api-546679920648.europe-west2.run.app";
@@ -1153,7 +1153,11 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
             const releaseData = (await releaseRes.json()) as {
               assets?: Array<{ name: string; url: string }>;
             };
-            const exeAsset = (releaseData.assets || []).find((a) => a.name === "AwwadDownload-PC.exe" || a.name.endsWith(".exe"));
+            const assets = releaseData.assets || [];
+            const exeAsset =
+              assets.find((a) => a.name === "AwwadDownload-PC-Setup.exe") ||
+              assets.find((a) => a.name === "AwwadDownload-PC.exe") ||
+              assets.find((a) => a.name.endsWith(".exe"));
             if (exeAsset) {
               const assetRes = await doFetch(exeAsset.url, {
                 headers: {
@@ -1179,7 +1183,7 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
           }
         }
         res.writeHead(302, {
-          Location: `https://github.com/${cfg.repo}/releases/download/windows-pc/AwwadDownload-PC.exe?t=${now()}`,
+          Location: `https://github.com/${cfg.repo}/releases/download/windows-pc/AwwadDownload-PC-Setup.exe?t=${now()}`,
           "Cache-Control": "no-store, no-cache, must-revalidate",
           Pragma: "no-cache",
           Expires: "0",
