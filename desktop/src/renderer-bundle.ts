@@ -1,5 +1,6 @@
 import {
   activationStatusLabel,
+  allowedPlatformsLabel,
   buildUserToAdminWhatsAppUrl,
   cleanWhatsAppDisplayPhone,
   DEFAULT_ADVERTISER_WHATSAPP,
@@ -660,18 +661,29 @@ function renderPcActivationGate() {
   }
 }
 
+let cachedPcAdminActivations: AdminActivationRow[] = [];
+
 function renderAdminActivations(list: AdminActivationRow[]) {
+  cachedPcAdminActivations = list;
   const gate = adminConfig?.activationGate || publicConfig.activationGate;
   el<HTMLInputElement>("pcAgEnabled").checked = gate.enabled === true;
   el<HTMLInputElement>("pcAgWa").value = gate.adminWhatsapp || DEFAULT_ADVERTISER_WHATSAPP;
   el<HTMLInputElement>("pcAgMsg").value = gate.message || "";
+  el<HTMLSelectElement>("pcAgMaxDevices").value = String(gate.maxDevicesPerCode || 1);
+  el<HTMLSelectElement>("pcAgAllowedPlatforms").value = gate.allowedPlatforms || "both";
+  el<HTMLSelectElement>("pcAgAdminFilter").value = gate.adminListFilter || "all";
+
+  const filter = el<HTMLSelectElement>("pcAgAdminFilter").value || "all";
+  const visible = list.filter((item) =>
+    filter === "all" ? true : filter === "windows" ? item.platform === "windows" : item.platform !== "windows",
+  );
 
   const box = el("pcAdminActivationsList");
-  if (!list.length) {
-    box.innerHTML = `<p class="muted">لا توجد طلبات تفعيل مسجّلة حتى الآن.</p>`;
+  if (!visible.length) {
+    box.innerHTML = `<p class="muted">${list.length ? "لا توجد طلبات مطابقة للتصفية الحالية." : "لا توجد طلبات تفعيل مسجّلة حتى الآن."}</p>`;
     return;
   }
-  box.innerHTML = list
+  box.innerHTML = visible
     .map((item) => {
       const cls =
         item.status === "activated"
@@ -681,6 +693,9 @@ function renderAdminActivations(list: AdminActivationRow[]) {
             : item.status === "pending"
               ? "warn"
               : "";
+      const itemMax = item.maxDevices ?? 1;
+      const itemUsed = item.usedDevicesCount ?? (item.status === "activated" ? 1 : 0);
+      const itemScope = item.allowedPlatforms ?? "both";
       return `
         <div class="list-item">
           <div class="row-between">
@@ -690,6 +705,7 @@ function renderAdminActivations(list: AdminActivationRow[]) {
               <span class="pill">${esc(shortDeviceCode(item.deviceId))}</span>
               <span class="pill">${item.platform === "windows" ? "كمبيوتر" : "أندرويد"}</span>
               ${item.activationCode ? `<span class="pill" style="background:#152f35;color:#fff">كود: ${esc(item.activationCode)}</span>` : ""}
+              ${item.activationCode ? `<span class="pill">الأجهزة: ${itemUsed}/${itemMax} · ${esc(allowedPlatformsLabel(itemScope))}</span>` : ""}
               <span class="pill ${cls}">${esc(activationStatusLabel(item.status))}</span>
             </div>
           </div>
@@ -708,10 +724,17 @@ function renderAdminActivations(list: AdminActivationRow[]) {
   box.querySelectorAll<HTMLButtonElement>("[data-act-approve]").forEach((b) =>
     b.addEventListener("click", async () => {
       const id = b.dataset.actApprove || "";
-      const r = await adminFetch(`/api/admin/activations/${encodeURIComponent(id)}/approve`, { method: "POST" });
+      const r = await adminFetch(`/api/admin/activations/${encodeURIComponent(id)}/approve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          maxDevices: Number(el<HTMLSelectElement>("pcAgMaxDevices").value) || 1,
+          allowedPlatforms: el<HTMLSelectElement>("pcAgAllowedPlatforms").value || "both",
+        }),
+      });
       if (r?.ok) {
-        const d = (await r.json()) as { activationCode?: string; whatsappSendUrl?: string };
-        setAdminFeedback(`تمت الموافقة وتوليد الكود: ${d.activationCode || ""} ✓`);
+        const d = (await r.json()) as { activationCode?: string; maxDevices?: number; whatsappSendUrl?: string };
+        setAdminFeedback(`تمت الموافقة وتوليد الكود: ${d.activationCode || ""} (الأجهزة: ${d.maxDevices || 1}) ✓`);
         if (d.whatsappSendUrl) void window.awwadPC.openExternal(d.whatsappSendUrl);
         await refreshAdminDashboard();
       }
@@ -1430,7 +1453,7 @@ async function bootstrap() {
     const r = await fetch(`${bootstrapData.apiBaseUrl}/api/activation/verify`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ deviceId: bootstrapData.deviceId, code }),
+      body: JSON.stringify({ deviceId: bootstrapData.deviceId, code, platform: "windows" }),
     });
     const d = (await r.json().catch(() => ({}))) as {
       ok?: boolean;
@@ -1456,6 +1479,9 @@ async function bootstrap() {
         enabled: el<HTMLInputElement>("pcAgEnabled").checked,
         adminWhatsapp: el<HTMLInputElement>("pcAgWa").value.trim(),
         message: el<HTMLInputElement>("pcAgMsg").value.trim(),
+        maxDevicesPerCode: Number(el<HTMLSelectElement>("pcAgMaxDevices").value) || 1,
+        allowedPlatforms: el<HTMLSelectElement>("pcAgAllowedPlatforms").value || "both",
+        adminListFilter: el<HTMLSelectElement>("pcAgAdminFilter").value || "all",
       }),
     });
     if (r?.ok) {
@@ -1464,6 +1490,16 @@ async function bootstrap() {
     }
   });
   el("pcAgEnabled").addEventListener("change", () => el("savePcAgBtn").click());
+  el("pcAgMaxDevices").addEventListener("change", () => el("savePcAgBtn").click());
+  el("pcAgAllowedPlatforms").addEventListener("change", () => el("savePcAgBtn").click());
+  el("pcAgAdminFilter").addEventListener("change", () => {
+    if (adminConfig?.activationGate) {
+      adminConfig.activationGate.adminListFilter =
+        (el<HTMLSelectElement>("pcAgAdminFilter").value as "all" | "android" | "windows") || "all";
+    }
+    renderAdminActivations(cachedPcAdminActivations);
+    el("savePcAgBtn").click();
+  });
 
   await Promise.all([fetchPublicConfigAndSync(), syncPcActivationStatus(), refreshCommunity(false)]);
   startAdAutoSlide();

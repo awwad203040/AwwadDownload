@@ -6,19 +6,26 @@ import {
   buildAdminToUserCodeWhatsAppUrl,
   buildUserToAdminWhatsAppUrl,
   clampDurationDays,
+  clampMaxDevices,
   computeExpiresAtIso,
   DEFAULT_APP_CONTROL_CONFIG,
   evaluateVideoPolicy,
   isAdCurrentlyVisible,
+  isPlatformAllowedForCode,
   normalizeActivationCodeInput,
   normalizeActivationGateConfig,
+  normalizeActivationPlatform,
+  normalizeAdminListFilter,
+  normalizeAllowedPlatforms,
   normalizeAppControlConfig,
   normalizePhoneForWhatsApp,
   normalizeVideoDownloadPolicy,
+  sanitizeActivationCodeRecord,
   sanitizeActivationPhoneDisplay,
   sanitizeActivationRequest,
   sanitizeAdBanner,
   sanitizeAdSubmission,
+  type ActivationCodeRecord,
   type ActivationRequestRecord,
   type AdBannerItem,
   type AdSubmissionItem,
@@ -1045,7 +1052,48 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
     };
   }
 
-  function generateSixDigitCode(): string {
+  async function getActivationCodeRecord(code: string): Promise<ActivationCodeRecord | null> {
+    const clean = normalizeActivationCodeInput(code);
+    if (!clean) return null;
+    const doc = await store.get(`activationCodes/${clean}`);
+    if (!doc?.payloadJson?.stringValue) return null;
+    try {
+      return sanitizeActivationCodeRecord(JSON.parse(doc.payloadJson.stringValue));
+    } catch {
+      return null;
+    }
+  }
+
+  async function saveActivationCodeRecord(record: ActivationCodeRecord): Promise<void> {
+    await store.set(`activationCodes/${record.code}`, {
+      payloadJson: { stringValue: JSON.stringify(record) },
+      status: { stringValue: record.status },
+      updatedAt: { stringValue: record.updatedAt },
+    });
+  }
+
+  async function listAllActivationCodeRecords(): Promise<Map<string, ActivationCodeRecord>> {
+    const docs = await store.list("activationCodes");
+    const map = new Map<string, ActivationCodeRecord>();
+    for (const doc of docs) {
+      const raw = doc.fields.payloadJson?.stringValue;
+      if (!raw) continue;
+      try {
+        const parsed = sanitizeActivationCodeRecord(JSON.parse(raw));
+        if (parsed) map.set(parsed.code, parsed);
+      } catch {
+        // Ignore corrupt entry
+      }
+    }
+    return map;
+  }
+
+  async function generateUniqueSixDigitCode(): Promise<string> {
+    for (let i = 0; i < 12; i += 1) {
+      const candidate = String(crypto.randomInt(100000, 1000000));
+      const existing = await getActivationCodeRecord(candidate);
+      if (!existing) return candidate;
+    }
     return String(crypto.randomInt(100000, 1000000));
   }
 
@@ -1475,15 +1523,15 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
         }
         const config = await getConfigState();
         const existing = await getActivationRequest(deviceId);
-        if (!existing) {
-          sendJson(res, 404, { error: "سجّل رقم هاتفك أولًا ثم اطلب كود التفعيل عبر واتساب." });
-          return;
-        }
-        if (existing.status === "blocked") {
+        const effectivePlatform = existing?.platform
+          ? normalizeActivationPlatform(existing.platform)
+          : normalizeActivationPlatform(body.platform);
+
+        if (existing?.status === "blocked") {
           sendJson(res, 403, { error: "تم إيقاف هذا الجهاز من التحميل بواسطة الإدارة." });
           return;
         }
-        if (existing.status === "activated") {
+        if (existing?.status === "activated") {
           sendJson(res, 200, {
             ok: true,
             activated: true,
@@ -1491,27 +1539,128 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
           });
           return;
         }
+
+        const nowIso = new Date(now()).toISOString();
+        const sharedCode = await getActivationCodeRecord(code);
+        const matchesDirect =
+          existing?.status === "approved" &&
+          Boolean(existing.activationCode) &&
+          safeCodeEqual(code, existing.activationCode!);
+
+        if (matchesDirect && existing) {
+          const scope = sharedCode?.allowedPlatforms ?? existing.allowedPlatforms ?? "both";
+          if (!isPlatformAllowedForCode(scope, effectivePlatform)) {
+            sendJson(res, 403, {
+              error: scope === "android" ? "هذا الكود مخصّص للجوال فقط." : "هذا الكود مخصّص للكمبيوتر فقط.",
+            });
+            return;
+          }
+          if (sharedCode && sharedCode.status === "revoked") {
+            sendJson(res, 401, { error: "تم إلغاء هذا الكود من قِبل الإدارة، اطلب كودًا جديدًا." });
+            return;
+          }
+          let usedDevicesCount = 1;
+          let maxDevices = sharedCode?.maxDevices ?? existing.maxDevices ?? 1;
+          if (sharedCode) {
+            const alreadyLinked = sharedCode.activatedDevices.some((d) => d.deviceId === deviceId);
+            if (!alreadyLinked && sharedCode.activatedDevices.length >= sharedCode.maxDevices) {
+              sendJson(res, 403, {
+                error: `تم استخدام هذا الكود على الحد الأقصى من الأجهزة المسموح بها (${sharedCode.maxDevices}).`,
+              });
+              return;
+            }
+            const nextDevices = alreadyLinked
+              ? sharedCode.activatedDevices
+              : [...sharedCode.activatedDevices, { deviceId, platform: effectivePlatform, activatedAt: nowIso }];
+            await saveActivationCodeRecord({
+              ...sharedCode,
+              activatedDevices: nextDevices,
+              updatedAt: nowIso,
+            });
+            usedDevicesCount = nextDevices.length;
+            maxDevices = sharedCode.maxDevices;
+          }
+          const updated: ActivationRequestRecord = {
+            ...existing,
+            platform: effectivePlatform,
+            status: "activated",
+            maxDevices,
+            allowedPlatforms: scope,
+            activatedAt: nowIso,
+            updatedAt: nowIso,
+          };
+          await saveActivationRequest(updated);
+          sendJson(res, 200, {
+            ok: true,
+            activated: true,
+            usedDevicesCount,
+            maxDevices,
+            state: toPublicActivationState(deviceId, updated, config.activationGate.adminWhatsapp),
+          });
+          return;
+        }
+
+        // Cross-device redemption using a shared multi-device code
+        if (sharedCode && sharedCode.status === "active" && safeCodeEqual(code, sharedCode.code)) {
+          if (!isPlatformAllowedForCode(sharedCode.allowedPlatforms, effectivePlatform)) {
+            sendJson(res, 403, {
+              error:
+                sharedCode.allowedPlatforms === "android"
+                  ? "هذا الكود مخصّص للجوال فقط."
+                  : "هذا الكود مخصّص للكمبيوتر فقط.",
+            });
+            return;
+          }
+          const alreadyLinked = sharedCode.activatedDevices.some((d) => d.deviceId === deviceId);
+          if (!alreadyLinked && sharedCode.activatedDevices.length >= sharedCode.maxDevices) {
+            sendJson(res, 403, {
+              error: `تم استخدام هذا الكود على الحد الأقصى من الأجهزة المسموح بها (${sharedCode.maxDevices}).`,
+            });
+            return;
+          }
+          const nextDevices = alreadyLinked
+            ? sharedCode.activatedDevices
+            : [...sharedCode.activatedDevices, { deviceId, platform: effectivePlatform, activatedAt: nowIso }];
+          await saveActivationCodeRecord({
+            ...sharedCode,
+            activatedDevices: nextDevices,
+            updatedAt: nowIso,
+          });
+          const updated: ActivationRequestRecord = {
+            deviceId,
+            phone: existing?.phone || sharedCode.ownerPhone,
+            normalizedPhone: existing?.normalizedPhone || sharedCode.normalizedPhone,
+            name: existing?.name || sharedCode.ownerName,
+            platform: effectivePlatform,
+            status: "activated",
+            activationCode: sharedCode.code,
+            maxDevices: sharedCode.maxDevices,
+            allowedPlatforms: sharedCode.allowedPlatforms,
+            createdAt: existing?.createdAt || nowIso,
+            approvedAt: existing?.approvedAt || sharedCode.createdAt || nowIso,
+            activatedAt: nowIso,
+            updatedAt: nowIso,
+          };
+          await saveActivationRequest(updated);
+          sendJson(res, 200, {
+            ok: true,
+            activated: true,
+            usedDevicesCount: nextDevices.length,
+            maxDevices: sharedCode.maxDevices,
+            state: toPublicActivationState(deviceId, updated, config.activationGate.adminWhatsapp),
+          });
+          return;
+        }
+
+        if (!existing) {
+          sendJson(res, 401, { error: "كود التفعيل غير صحيح أو غير مفعّل. تأكد من الكود أو سجّل رقم هاتفك أولًا." });
+          return;
+        }
         if (existing.status !== "approved" || !existing.activationCode) {
           sendJson(res, 400, { error: "طلبك ما زال بانتظار موافقة الإدارة وإرسال الكود عبر واتساب." });
           return;
         }
-        if (!safeCodeEqual(code, existing.activationCode)) {
-          sendJson(res, 401, { error: "كود التفعيل غير صحيح. تأكد من الكود المرسل إليك على واتساب." });
-          return;
-        }
-        const nowIso = new Date(now()).toISOString();
-        const updated: ActivationRequestRecord = {
-          ...existing,
-          status: "activated",
-          activatedAt: nowIso,
-          updatedAt: nowIso,
-        };
-        await saveActivationRequest(updated);
-        sendJson(res, 200, {
-          ok: true,
-          activated: true,
-          state: toPublicActivationState(deviceId, updated, config.activationGate.adminWhatsapp),
-        });
+        sendJson(res, 401, { error: "كود التفعيل غير صحيح. تأكد من الكود المرسل إليك على واتساب." });
         return;
       }
 
@@ -1862,26 +2011,47 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
         }
 
         if (pathname === "/api/admin/activations" && method === "GET") {
-          const [config, requests] = await Promise.all([
+          const [config, requests, codeMap] = await Promise.all([
             getConfigState(),
             listAllActivationRequests(),
+            listAllActivationCodeRecords(),
           ]);
-          const enriched = requests.map((item) => ({
-            ...item,
-            whatsappSendUrl: item.activationCode
-              ? buildAdminToUserCodeWhatsAppUrl({
-                  userPhone: item.normalizedPhone || item.phone,
-                  code: item.activationCode,
-                  name: item.name,
-                  deviceId: item.deviceId,
-                })
-              : "",
-          }));
+          const platformQuery = normalizeAdminListFilter(reqUrl.searchParams.get("platform") || "all");
+          const filtered =
+            platformQuery === "all"
+              ? requests
+              : requests.filter((item) => normalizeActivationPlatform(item.platform) === platformQuery);
+          const enriched = filtered.map((item) => {
+            const codeRec = item.activationCode ? codeMap.get(item.activationCode) : undefined;
+            const maxDevices = codeRec?.maxDevices ?? item.maxDevices ?? 1;
+            const allowedPlatforms = codeRec?.allowedPlatforms ?? item.allowedPlatforms ?? "both";
+            const usedDevicesCount = codeRec
+              ? codeRec.activatedDevices.length
+              : item.status === "activated"
+                ? 1
+                : 0;
+            return {
+              ...item,
+              maxDevices,
+              allowedPlatforms,
+              usedDevicesCount,
+              whatsappSendUrl: item.activationCode
+                ? buildAdminToUserCodeWhatsAppUrl({
+                    userPhone: item.normalizedPhone || item.phone,
+                    code: item.activationCode,
+                    name: item.name,
+                    deviceId: item.deviceId,
+                    maxDevices,
+                    allowedPlatforms,
+                  })
+                : "",
+            };
+          });
           sendJson(res, 200, {
             ok: true,
             gate: config.activationGate,
             requests: enriched,
-            pendingCount: enriched.filter((r) => r.status === "pending").length,
+            pendingCount: requests.filter((r) => r.status === "pending").length,
           });
           return;
         }
@@ -1894,12 +2064,49 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
             sendJson(res, 404, { error: "طلب التفعيل غير موجود" });
             return;
           }
-          const code = generateSixDigitCode();
+          const body = await readJsonBody(req, 8 * 1024).catch(() => ({} as Record<string, unknown>));
+          const bodyRec =
+            typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+          const config = await getConfigState();
+          const maxDevices = clampMaxDevices(bodyRec.maxDevices ?? config.activationGate.maxDevicesPerCode);
+          const allowedPlatforms = normalizeAllowedPlatforms(
+            bodyRec.allowedPlatforms ?? config.activationGate.allowedPlatforms,
+          );
           const nowIso = new Date(now()).toISOString();
+
+          // Revoke old code record if this device is receiving a fresh/renewed code
+          if (existing.activationCode) {
+            const oldCodeRec = await getActivationCodeRecord(existing.activationCode);
+            if (oldCodeRec && oldCodeRec.status === "active") {
+              await saveActivationCodeRecord({
+                ...oldCodeRec,
+                status: "revoked",
+                updatedAt: nowIso,
+              });
+            }
+          }
+
+          const code = await generateUniqueSixDigitCode();
+          const codeRec: ActivationCodeRecord = {
+            code,
+            ownerPhone: existing.phone,
+            normalizedPhone: existing.normalizedPhone,
+            ownerName: existing.name,
+            maxDevices,
+            allowedPlatforms,
+            activatedDevices: [],
+            status: "active",
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          await saveActivationCodeRecord(codeRec);
+
           const updated: ActivationRequestRecord = {
             ...existing,
             status: "approved",
             activationCode: code,
+            maxDevices,
+            allowedPlatforms,
             approvedAt: nowIso,
             updatedAt: nowIso,
           };
@@ -1909,11 +2116,15 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
             code,
             name: updated.name,
             deviceId: updated.deviceId,
+            maxDevices,
+            allowedPlatforms,
           });
           sendJson(res, 200, {
             ok: true,
-            request: { ...updated, whatsappSendUrl },
+            request: { ...updated, usedDevicesCount: 0, whatsappSendUrl },
             activationCode: code,
+            maxDevices,
+            allowedPlatforms,
             whatsappSendUrl,
           });
           return;
@@ -1966,6 +2177,20 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
           if (!deviceId) {
             sendJson(res, 400, { error: "رقم الجهاز غير صالح" });
             return;
+          }
+          const existing = await getActivationRequest(deviceId);
+          if (existing?.activationCode) {
+            const codeRec = await getActivationCodeRecord(existing.activationCode);
+            if (codeRec) {
+              const nextDevices = codeRec.activatedDevices.filter((d) => d.deviceId !== deviceId);
+              if (nextDevices.length !== codeRec.activatedDevices.length) {
+                await saveActivationCodeRecord({
+                  ...codeRec,
+                  activatedDevices: nextDevices,
+                  updatedAt: new Date(now()).toISOString(),
+                });
+              }
+            }
           }
           await store.delete(`activationRequests/${deviceId}`);
           sendJson(res, 200, { ok: true });

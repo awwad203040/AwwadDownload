@@ -65,9 +65,11 @@ import {
   AD_DURATION_PRESETS,
   AD_FLASH_STYLES,
   adContentTypeLabel,
+  allowedPlatformsLabel,
   clampDurationDays,
   DEFAULT_ADVERTISER_WHATSAPP,
   formatDurationDaysLabel,
+  maxDevicesLabel,
   normalizeWhatsAppDigits,
   parseBlockedUrlsInput,
   parseKeywordsInput,
@@ -75,6 +77,8 @@ import {
   remainingAdTimeLabel,
   shortDeviceCode,
   VIDEO_CATEGORY_CATALOG,
+  type ActivationAdminFilter,
+  type ActivationAllowedPlatforms,
   type ActivationGateConfig,
   type AdBannerItem,
   type AdContentType,
@@ -299,18 +303,27 @@ export default function AdminPanelScreen() {
     setSaving(true);
     setStatusIsWarning(false);
     try {
-      const res = await approveAdminActivation(item.deviceId);
+      const targetMax = draft.activationGate.maxDevicesPerCode || 1;
+      const targetScope = draft.activationGate.allowedPlatforms || "both";
+      const res = await approveAdminActivation(item.deviceId, {
+        maxDevices: targetMax,
+        allowedPlatforms: targetScope,
+      });
       if (res.unauthorized) {
         handleUnauthorized();
         return;
       }
       if (res.ok && res.activationCode) {
-        setStatusMsg(`تمت الموافقة وتوليد الكود: ${res.activationCode} — اضغط إرسال على واتساب لإبلاغ المستخدم ✓`);
+        const usedMax = res.maxDevices ?? targetMax;
+        const usedScope = res.allowedPlatforms ?? targetScope;
+        setStatusMsg(
+          `تمت الموافقة وتوليد الكود: ${res.activationCode} (${maxDevicesLabel(usedMax)} · ${allowedPlatformsLabel(usedScope)}) ✓`,
+        );
         await refreshAdminDashboard();
         if (res.whatsappSendUrl) {
           Alert.alert(
             "تمت الموافقة وتوليد كود التفعيل",
-            `الكود الخاص بالرقم ${item.phone} هو:\n\n${res.activationCode}\n\nهل تريد فتح واتساب الآن لإرسال الكود للمستخدم؟`,
+            `الكود الخاص بالرقم ${item.phone} هو:\n\n${res.activationCode}\n\nالصلاحية: ${maxDevicesLabel(usedMax)} (${allowedPlatformsLabel(usedScope)})\n\nهل تريد فتح واتساب الآن لإرسال الكود للمستخدم؟`,
             [
               { text: "لاحقًا", style: "cancel" },
               {
@@ -1321,6 +1334,63 @@ export default function AdminPanelScreen() {
                 multiline
                 textAlign="right"
               />
+
+              <Text style={s.fieldLabel}>عدد الأجهزة المسموحة لكل كود (عند الموافقة)</Text>
+              <View style={{ flexDirection: "row-reverse", flexWrap: "wrap", gap: 8, marginBottom: 6 }}>
+                {[1, 2, 3, 4, 5].map((num) => {
+                  const active = (draft.activationGate.maxDevicesPerCode || 1) === num;
+                  return (
+                    <Pressable
+                      key={num}
+                      disabled={saving}
+                      onPress={() =>
+                        void persistActivationGatePatch(
+                          { maxDevicesPerCode: num },
+                          `تم ضبط عدد الأجهزة لكل كود على: ${maxDevicesLabel(num)} ✓`,
+                        )
+                      }
+                      style={[
+                        s.modeBtn,
+                        { flex: 0, minWidth: 66, paddingHorizontal: 10 },
+                        active && s.modeBtnActive,
+                      ]}
+                    >
+                      <Text style={[s.modeBtnText, active && s.modeBtnTextActive]}>
+                        {maxDevicesLabel(num)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <Text style={s.fieldLabel}>أين يعمل الكود عند إصداره؟</Text>
+              <View style={{ flexDirection: "row-reverse", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
+                {(
+                  [
+                    { key: "both", label: "جوال وكمبيوتر" },
+                    { key: "android", label: "جوال فقط" },
+                    { key: "windows", label: "كمبيوتر فقط" },
+                  ] as Array<{ key: ActivationAllowedPlatforms; label: string }>
+                ).map((opt) => {
+                  const active = (draft.activationGate.allowedPlatforms || "both") === opt.key;
+                  return (
+                    <Pressable
+                      key={opt.key}
+                      disabled={saving}
+                      onPress={() =>
+                        void persistActivationGatePatch(
+                          { allowedPlatforms: opt.key },
+                          `تم ضبط صلاحية الكود على: ${opt.label} ✓`,
+                        )
+                      }
+                      style={[s.modeBtn, { flex: 1, minWidth: 96 }, active && s.modeBtnActive]}
+                    >
+                      <Text style={[s.modeBtnText, active && s.modeBtnTextActive]}>{opt.label}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
               <Pressable
                 disabled={saving}
                 onPress={() =>
@@ -1329,59 +1399,111 @@ export default function AdminPanelScreen() {
                 style={[s.addBtn, saving && { opacity: 0.6 }]}
               >
                 <MaterialCommunityIcons name="content-save-check-outline" size={18} color={C.white} />
-                <Text style={s.addBtnText}>حفظ رقم الواتساب والرسالة</Text>
+                <Text style={s.addBtnText}>حفظ إعدادات التفعيل</Text>
               </Pressable>
             </View>
 
-            <View style={s.card}>
-              <View style={s.rowBetween}>
-                <Text style={s.cardTitle}>طلبات التفعيل والأجهزة ({activationRequests.length})</Text>
-                <Pressable onPress={() => void refreshAdminDashboard()} style={[s.editBtn, { flex: 0, paddingHorizontal: 10 }]}>
-                  <Text style={s.editBtnText}>تحديث</Text>
-                </Pressable>
-              </View>
-              {activationRequests.length === 0 ? (
-                <Text style={s.mutedNote}>لا توجد طلبات تفعيل مسجّلة حتى الآن.</Text>
-              ) : (
-                activationRequests.map((item) => {
-                  const isPending = item.status === "pending";
-                  const isApproved = item.status === "approved";
-                  const isActivated = item.status === "activated";
-                  const isBlocked = item.status === "blocked";
-                  return (
-                    <View
-                      key={item.deviceId}
-                      style={[
-                        s.itemCard,
-                        isPending && { borderColor: "#FCD34D", backgroundColor: "#FFFDF5" },
-                        isActivated && { borderColor: "#86EFAC", backgroundColor: "#F0FDF4" },
-                        isBlocked && { borderColor: "#FECACA", backgroundColor: "#FFF5F5" },
-                      ]}
-                    >
-                      <View style={s.rowBetween}>
-                        <Text style={[s.itemTitle, { textAlign: "left" }]}>{item.phone}</Text>
-                        <Text
+            {(() => {
+              const adminFilter: ActivationAdminFilter = draft.activationGate.adminListFilter || "all";
+              const androidCount = activationRequests.filter((r) => r.platform !== "windows").length;
+              const windowsCount = activationRequests.filter((r) => r.platform === "windows").length;
+              const visibleRequests =
+                adminFilter === "all"
+                  ? activationRequests
+                  : activationRequests.filter((r) =>
+                      adminFilter === "windows" ? r.platform === "windows" : r.platform !== "windows",
+                    );
+              return (
+                <View style={s.card}>
+                  <View style={s.rowBetween}>
+                    <Text style={s.cardTitle}>طلبات التفعيل والأجهزة ({visibleRequests.length})</Text>
+                    <Pressable onPress={() => void refreshAdminDashboard()} style={[s.editBtn, { flex: 0, paddingHorizontal: 10 }]}>
+                      <Text style={s.editBtnText}>تحديث</Text>
+                    </Pressable>
+                  </View>
+
+                  <Text style={s.fieldLabel}>عرض الطلبات في قائمتك:</Text>
+                  <View style={{ flexDirection: "row-reverse", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
+                    {(
+                      [
+                        { key: "all", label: `جوال وكمبيوتر (${activationRequests.length})` },
+                        { key: "android", label: `جوال فقط (${androidCount})` },
+                        { key: "windows", label: `كمبيوتر فقط (${windowsCount})` },
+                      ] as Array<{ key: ActivationAdminFilter; label: string }>
+                    ).map((opt) => {
+                      const active = adminFilter === opt.key;
+                      return (
+                        <Pressable
+                          key={opt.key}
+                          disabled={saving}
+                          onPress={() =>
+                            void persistActivationGatePatch(
+                              { adminListFilter: opt.key },
+                              `تم تغيير العرض إلى: ${opt.label} ✓`,
+                            )
+                          }
+                          style={[s.modeBtn, { flex: 1, minWidth: 96 }, active && s.modeBtnActive]}
+                        >
+                          <Text style={[s.modeBtnText, active && s.modeBtnTextActive]}>{opt.label}</Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+
+                  {visibleRequests.length === 0 ? (
+                    <Text style={s.mutedNote}>
+                      {activationRequests.length === 0
+                        ? "لا توجد طلبات تفعيل مسجّلة حتى الآن."
+                        : "لا توجد طلبات مطابقة للتصفية الحالية."}
+                    </Text>
+                  ) : (
+                    visibleRequests.map((item) => {
+                      const isPending = item.status === "pending";
+                      const isApproved = item.status === "approved";
+                      const isActivated = item.status === "activated";
+                      const isBlocked = item.status === "blocked";
+                      const itemMax = item.maxDevices ?? 1;
+                      const itemUsed = item.usedDevicesCount ?? (isActivated ? 1 : 0);
+                      const itemScope = item.allowedPlatforms ?? "both";
+                      return (
+                        <View
+                          key={item.deviceId}
                           style={[
-                            s.metaChip,
-                            isPending && { backgroundColor: C.warnBg, color: C.warnText },
-                            isApproved && { backgroundColor: "#DBEAFE", color: "#1E40AF" },
-                            isActivated && { backgroundColor: C.mint, color: C.greenDark },
-                            isBlocked && { backgroundColor: C.dangerBg, color: C.danger },
+                            s.itemCard,
+                            isPending && { borderColor: "#FCD34D", backgroundColor: "#FFFDF5" },
+                            isActivated && { borderColor: "#86EFAC", backgroundColor: "#F0FDF4" },
+                            isBlocked && { borderColor: "#FECACA", backgroundColor: "#FFF5F5" },
                           ]}
                         >
-                          {activationStatusLabel(item.status)}
-                        </Text>
-                      </View>
-                      <View style={s.metaRow}>
-                        {!!item.name && <Text style={s.metaChip}>الاسم: {item.name}</Text>}
-                        <Text style={s.metaChip}>جهاز: {shortDeviceCode(item.deviceId)}</Text>
-                        <Text style={s.metaChip}>{item.platform === "windows" ? "كمبيوتر" : "أندرويد"}</Text>
-                        {!!item.activationCode && (
-                          <Text style={[s.metaChip, { backgroundColor: "#152F35", color: C.white }]}>
-                            الكود: {item.activationCode}
-                          </Text>
-                        )}
-                      </View>
+                          <View style={s.rowBetween}>
+                            <Text style={[s.itemTitle, { textAlign: "left" }]}>{item.phone}</Text>
+                            <Text
+                              style={[
+                                s.metaChip,
+                                isPending && { backgroundColor: C.warnBg, color: C.warnText },
+                                isApproved && { backgroundColor: "#DBEAFE", color: "#1E40AF" },
+                                isActivated && { backgroundColor: C.mint, color: C.greenDark },
+                                isBlocked && { backgroundColor: C.dangerBg, color: C.danger },
+                              ]}
+                            >
+                              {activationStatusLabel(item.status)}
+                            </Text>
+                          </View>
+                          <View style={s.metaRow}>
+                            {!!item.name && <Text style={s.metaChip}>الاسم: {item.name}</Text>}
+                            <Text style={s.metaChip}>جهاز: {shortDeviceCode(item.deviceId)}</Text>
+                            <Text style={s.metaChip}>{item.platform === "windows" ? "كمبيوتر" : "أندرويد"}</Text>
+                            {!!item.activationCode && (
+                              <Text style={[s.metaChip, { backgroundColor: "#152F35", color: C.white }]}>
+                                الكود: {item.activationCode}
+                              </Text>
+                            )}
+                            {!!item.activationCode && (
+                              <Text style={s.metaChip}>
+                                الأجهزة: {itemUsed}/{itemMax} · {allowedPlatformsLabel(itemScope)}
+                              </Text>
+                            )}
+                          </View>
 
                       <View style={[s.actionRow, { flexWrap: "wrap" }]}>
                         <Pressable
@@ -1438,6 +1560,8 @@ export default function AdminPanelScreen() {
                 })
               )}
             </View>
+              );
+            })()}
           </>
         )}
 
@@ -2762,6 +2886,10 @@ const s = StyleSheet.create({
   modalActions: { flexDirection: "row-reverse", gap: 8, marginTop: 6 },
   cancelModalBtn: { flex: 1, backgroundColor: "#EDF2EF", borderRadius: 12, paddingVertical: 11, alignItems: "center" },
   cancelModalText: { color: C.ink, fontSize: 13, fontWeight: "800" },
+  modeBtn: { backgroundColor: "#F1F5F3", borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, borderWidth: 1, borderColor: C.line, alignItems: "center", justifyContent: "center" },
+  modeBtnActive: { backgroundColor: C.green, borderColor: C.green },
+  modeBtnText: { color: C.ink, fontSize: 11.5, fontWeight: "800", textAlign: "center" },
+  modeBtnTextActive: { color: C.white },
   saveModalBtn: { flex: 1.5, backgroundColor: C.greenDark, borderRadius: 12, paddingVertical: 11, alignItems: "center" },
   saveModalText: { color: C.white, fontSize: 13, fontWeight: "800" },
 });

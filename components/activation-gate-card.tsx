@@ -100,7 +100,7 @@ export function ActivationGateCard({
     setFeedback("");
     setIsError(false);
     try {
-      const res = await verifyActivationCode({ deviceId, code: code.trim() });
+      const res = await verifyActivationCode({ deviceId, code: code.trim(), platform: "android" });
       if (res.state) onStateChange(res.state);
       if (res.ok && res.activated) {
         setCode("");
@@ -198,29 +198,33 @@ export function ActivationGateCard({
                   <Text style={s.waBtnText}>٢. التواصل مع المسؤول عبر واتساب</Text>
                 </Pressable>
               )}
-
-              <Text style={s.stepLabel}>٣. أدخل كود التفعيل</Text>
-              <View style={s.codeRow}>
-                <TextInput
-                  value={code}
-                  onChangeText={setCode}
-                  placeholder="أدخل الكود (6 أرقام)"
-                  placeholderTextColor="#8B9B97"
-                  keyboardType="number-pad"
-                  maxLength={10}
-                  style={[s.input, { flex: 1, fontSize: 16, fontWeight: "800", letterSpacing: 2 }]}
-                  textAlign="center"
-                />
-                <Pressable
-                  disabled={busy || !code.trim()}
-                  onPress={() => void handleVerifyCode()}
-                  style={[s.verifyBtn, (busy || !code.trim()) && { opacity: 0.6 }]}
-                >
-                  <Text style={s.verifyBtnText}>تفعيل الآن</Text>
-                </Pressable>
-              </View>
             </>
           )}
+
+          <Text style={s.stepLabel}>
+            {status === "pending" || status === "approved"
+              ? "٣. أدخل كود التفعيل"
+              : "أو لديك كود تفعيل بالفعل (جوال / كمبيوتر)؟ أدخله مباشرة"}
+          </Text>
+          <View style={s.codeRow}>
+            <TextInput
+              value={code}
+              onChangeText={setCode}
+              placeholder="أدخل الكود (6 أرقام)"
+              placeholderTextColor="#8B9B97"
+              keyboardType="number-pad"
+              maxLength={10}
+              style={[s.input, { flex: 1, fontSize: 16, fontWeight: "800", letterSpacing: 2 }]}
+              textAlign="center"
+            />
+            <Pressable
+              disabled={busy || !code.trim()}
+              onPress={() => void handleVerifyCode()}
+              style={[s.verifyBtn, (busy || !code.trim()) && { opacity: 0.6 }]}
+            >
+              <Text style={s.verifyBtnText}>تفعيل الآن</Text>
+            </Pressable>
+          </View>
         </>
       )}
 

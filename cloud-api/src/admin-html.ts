@@ -158,13 +158,43 @@ export const ADMIN_WEB_HTML = `<!doctype html>
         <input id="agWa" dir="ltr" placeholder="00201005352684" />
         <label>الرسالة التي تظهر للمستخدم غير المفعّل</label>
         <textarea id="agMsg" rows="2"></textarea>
+        <div class="row" style="margin-top:10px">
+          <div style="flex:1;min-width:160px">
+            <label>عدد الأجهزة المسموحة لكل كود</label>
+            <select id="agMaxDevices">
+              <option value="1">جهاز واحد (1)</option>
+              <option value="2">جهازان (2 — مثلًا جوال + كمبيوتر)</option>
+              <option value="3">3 أجهزة</option>
+              <option value="4">4 أجهزة</option>
+              <option value="5">5 أجهزة</option>
+              <option value="10">10 أجهزة</option>
+            </select>
+          </div>
+          <div style="flex:1;min-width:160px">
+            <label>أين يعمل الكود عند إصداره؟</label>
+            <select id="agAllowedPlatforms">
+              <option value="both">جوال وكمبيوتر</option>
+              <option value="android">جوال فقط</option>
+              <option value="windows">كمبيوتر فقط</option>
+            </select>
+          </div>
+        </div>
         <div style="margin-top:10px" class="row">
           <button onclick="saveActivationGate()">حفظ إعدادات التفعيل</button>
           <button type="button" class="secondary" onclick="loadActivations()">تحديث القائمة</button>
         </div>
       </div>
       <div class="card">
-        <h2>طلبات التفعيل والأجهزة</h2>
+        <div class="header">
+          <h2>طلبات التفعيل والأجهزة</h2>
+          <div class="row" style="gap:6px">
+            <select id="agAdminFilter" onchange="onAgAdminFilterChange()" style="width:auto;min-width:155px">
+              <option value="all">عرض: جوال وكمبيوتر</option>
+              <option value="android">عرض: جوال فقط</option>
+              <option value="windows">عرض: كمبيوتر فقط</option>
+            </select>
+          </div>
+        </div>
         <div id="activationsList"></div>
       </div>
     </div>
@@ -599,20 +629,49 @@ async function updatePin() {
   document.getElementById("curPin").value = ""; document.getElementById("newPin").value = "";
   toast("تم تغيير رمز المسؤول بنجاح ✓");
 }
-async function saveActivationGate() {
+async function saveActivationGate(extraPatch) {
+  const payload = Object.assign({
+    enabled: document.getElementById("agEnabled").checked,
+    adminWhatsapp: document.getElementById("agWa").value.trim(),
+    message: document.getElementById("agMsg").value.trim(),
+    maxDevicesPerCode: Number(document.getElementById("agMaxDevices").value) || 1,
+    allowedPlatforms: document.getElementById("agAllowedPlatforms").value || "both",
+    adminListFilter: document.getElementById("agAdminFilter").value || "all"
+  }, extraPatch || {});
   const r = await fetch("/api/admin/activation-gate", {
     method: "PUT",
     headers: {"Content-Type":"application/json", "Authorization": "Bearer " + token},
-    body: JSON.stringify({
-      enabled: document.getElementById("agEnabled").checked,
-      adminWhatsapp: document.getElementById("agWa").value.trim(),
-      message: document.getElementById("agMsg").value.trim()
-    })
+    body: JSON.stringify(payload)
   });
   const data = await r.json().catch(() => ({}));
   if (!r.ok || !data.ok) return toast(data.error || "تعذر حفظ إعدادات التفعيل", true);
   state = data.config;
   toast("تم حفظ إعدادات التفعيل عبر واتساب ✓");
+}
+let cachedActivations = [];
+async function onAgAdminFilterChange() {
+  renderActivationsList();
+  await saveActivationGate({ adminListFilter: document.getElementById("agAdminFilter").value || "all" });
+}
+function renderActivationsList() {
+  const filter = document.getElementById("agAdminFilter").value || "all";
+  const list = cachedActivations.filter(it => filter === "all" ? true : (filter === "windows" ? it.platform === "windows" : it.platform !== "windows"));
+  const labels = { pending:"بانتظار الموافقة", approved:"تمت الموافقة (بانتظار الكود)", activated:"مفعّل", blocked:"موقوف" };
+  const scopeLabels = { both:"جوال وكمبيوتر", android:"جوال فقط", windows:"كمبيوتر فقط" };
+  document.getElementById("activationsList").innerHTML = list.length ? list.map(it =>
+    '<div class="ad-item">' +
+    '<div class="row" style="justify-content:space-between"><strong dir="ltr">' + esc(it.phone) + '</strong>' +
+    '<span class="badge">' + esc(labels[it.status] || it.status) + (it.activationCode ? ' · كود: ' + esc(it.activationCode) : '') + '</span></div>' +
+    '<div class="sub">' + (it.name ? esc(it.name) + ' · ' : '') + 'جهاز: ' + esc(String(it.deviceId||"").slice(-6).toUpperCase()) + ' · ' + (it.platform === "windows" ? "كمبيوتر" : "أندرويد") +
+    (it.activationCode ? (' · الأجهزة: ' + esc((it.usedDevicesCount ?? (it.status === "activated" ? 1 : 0)) + '/' + (it.maxDevices || 1)) + ' (' + esc(scopeLabels[it.allowedPlatforms || "both"] || "جوال وكمبيوتر") + ')') : '') + '</div>' +
+    '<div class="row" style="margin-top:8px">' +
+    '<button onclick="actApprove(\'' + esc(it.deviceId) + '\')">' + (it.status === "approved" ? "تجديد الكود" : "موافقة وتوليد كود") + '</button>' +
+    (it.whatsappSendUrl ? '<a class="btn" style="background:#16a34a" target="_blank" href="' + esc(it.whatsappSendUrl) + '">إرسال الكود واتساب</a>' : '') +
+    (it.status !== "activated" ? '<button class="secondary" onclick="actDirect(\'' + esc(it.deviceId) + '\')">تفعيل مباشر</button>' : '') +
+    (it.status !== "blocked" ? '<button class="danger" onclick="actBlock(\'' + esc(it.deviceId) + '\')">إيقاف</button>' : '') +
+    '<button class="secondary" onclick="actDelete(\'' + esc(it.deviceId) + '\')">حذف</button>' +
+    '</div></div>'
+  ).join("") : '<p class="sub">' + (cachedActivations.length ? 'لا توجد طلبات مطابقة للتصفية الحالية.' : 'لا توجد طلبات تفعيل حتى الآن.') + '</p>';
 }
 async function loadActivations() {
   const r = await fetch("/api/admin/activations?_t=" + Date.now(), {
@@ -623,27 +682,24 @@ async function loadActivations() {
   document.getElementById("agEnabled").checked = !!data.gate?.enabled;
   document.getElementById("agWa").value = data.gate?.adminWhatsapp || "00201005352684";
   document.getElementById("agMsg").value = data.gate?.message || "";
-  const list = data.requests || [];
-  const labels = { pending:"بانتظار الموافقة", approved:"تمت الموافقة (بانتظار الكود)", activated:"مفعّل", blocked:"موقوف" };
-  document.getElementById("activationsList").innerHTML = list.length ? list.map(it =>
-    '<div class="ad-item">' +
-    '<div class="row" style="justify-content:space-between"><strong dir="ltr">' + esc(it.phone) + '</strong>' +
-    '<span class="badge">' + esc(labels[it.status] || it.status) + (it.activationCode ? ' · كود: ' + esc(it.activationCode) : '') + '</span></div>' +
-    '<div class="sub">' + (it.name ? esc(it.name) + ' · ' : '') + 'جهاز: ' + esc(String(it.deviceId||"").slice(-6).toUpperCase()) + ' · ' + (it.platform === "windows" ? "كمبيوتر" : "أندرويد") + '</div>' +
-    '<div class="row" style="margin-top:8px">' +
-    '<button onclick="actApprove(\'' + esc(it.deviceId) + '\')">' + (it.status === "approved" ? "تجديد الكود" : "موافقة وتوليد كود") + '</button>' +
-    (it.whatsappSendUrl ? '<a class="btn" style="background:#16a34a" target="_blank" href="' + esc(it.whatsappSendUrl) + '">إرسال الكود واتساب</a>' : '') +
-    (it.status !== "activated" ? '<button class="secondary" onclick="actDirect(\'' + esc(it.deviceId) + '\')">تفعيل مباشر</button>' : '') +
-    (it.status !== "blocked" ? '<button class="danger" onclick="actBlock(\'' + esc(it.deviceId) + '\')">إيقاف</button>' : '') +
-    '<button class="secondary" onclick="actDelete(\'' + esc(it.deviceId) + '\')">حذف</button>' +
-    '</div></div>'
-  ).join("") : '<p class="sub">لا توجد طلبات تفعيل حتى الآن.</p>';
+  document.getElementById("agMaxDevices").value = String(data.gate?.maxDevicesPerCode || 1);
+  document.getElementById("agAllowedPlatforms").value = data.gate?.allowedPlatforms || "both";
+  document.getElementById("agAdminFilter").value = data.gate?.adminListFilter || "all";
+  cachedActivations = data.requests || [];
+  renderActivationsList();
 }
 async function actApprove(id) {
-  const r = await fetch("/api/admin/activations/" + encodeURIComponent(id) + "/approve", { method: "POST", headers: { "Authorization": "Bearer " + token } });
+  const r = await fetch("/api/admin/activations/" + encodeURIComponent(id) + "/approve", {
+    method: "POST",
+    headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      maxDevices: Number(document.getElementById("agMaxDevices").value) || 1,
+      allowedPlatforms: document.getElementById("agAllowedPlatforms").value || "both"
+    })
+  });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) return toast(d.error || "تعذر الموافقة", true);
-  toast("تم توليد الكود: " + d.activationCode + " ✓");
+  toast("تم توليد الكود: " + d.activationCode + " (الأجهزة: " + (d.maxDevices || 1) + ") ✓");
   if (d.whatsappSendUrl) window.open(d.whatsappSendUrl, "_blank");
   await loadActivations();
 }

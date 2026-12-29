@@ -338,10 +338,10 @@
               </div>
               <div id="pcActPendingWrap" style="display:none;flex-direction:column;gap:8px">
                 <button type="button" id="pcActWaBtn" class="btn" style="background:#15803d;color:#fff">التواصل مع المسؤول عبر واتساب للحصول على الكود</button>
-                <div class="url-row">
-                  <input id="pcActCodeInput" class="input" dir="ltr" placeholder="أدخل كود التفعيل (6 أرقام)" style="max-width:240px;font-weight:800" />
-                  <button type="button" id="pcActVerifyBtn" class="btn btn-primary">تفعيل الآن</button>
-                </div>
+              </div>
+              <div class="url-row">
+                <input id="pcActCodeInput" class="input" dir="ltr" placeholder="لديك كود تفعيل (جوال / كمبيوتر)؟ أدخله هنا (6 أرقام)" style="flex:1;font-weight:800" />
+                <button type="button" id="pcActVerifyBtn" class="btn btn-primary">تفعيل الآن</button>
               </div>
               <div id="pcActFeedback" class="muted" style="font-weight:700"></div>
             </div>
@@ -444,6 +444,26 @@
                 <input id="pcAgWa" class="input" dir="ltr" placeholder="00201005352684" style="max-width:220px" />
                 <input id="pcAgMsg" class="input" placeholder="الرسالة التي تظهر للمستخدم غير المفعّل..." />
                 <button type="button" id="savePcAgBtn" class="btn btn-primary">حفظ</button>
+              </div>
+              <div class="url-row" style="flex-wrap:wrap">
+                <select id="pcAgMaxDevices" class="input" style="flex:1;min-width:170px" title="عدد الأجهزة المسموحة لكل كود">
+                  <option value="1">لكل كود: جهاز واحد (1)</option>
+                  <option value="2">لكل كود: جهازان (2 — جوال + كمبيوتر)</option>
+                  <option value="3">لكل كود: 3 أجهزة</option>
+                  <option value="4">لكل كود: 4 أجهزة</option>
+                  <option value="5">لكل كود: 5 أجهزة</option>
+                  <option value="10">لكل كود: 10 أجهزة</option>
+                </select>
+                <select id="pcAgAllowedPlatforms" class="input" style="flex:1;min-width:170px" title="صلاحية الكود">
+                  <option value="both">الكود يعمل على: جوال وكمبيوتر</option>
+                  <option value="android">الكود يعمل على: جوال فقط</option>
+                  <option value="windows">الكود يعمل على: كمبيوتر فقط</option>
+                </select>
+                <select id="pcAgAdminFilter" class="input" style="flex:1;min-width:170px" title="تصفية القائمة المعروضة">
+                  <option value="all">عرض قائمتي: جوال وكمبيوتر</option>
+                  <option value="android">عرض قائمتي: جوال فقط</option>
+                  <option value="windows">عرض قائمتي: كمبيوتر فقط</option>
+                </select>
               </div>
               <div id="pcAdminActivationsList" style="display:flex;flex-direction:column;gap:8px"></div>
             </div>

@@ -1158,6 +1158,7 @@ export async function submitActivationRequest(params: {
 export async function verifyActivationCode(params: {
   deviceId: string;
   code: string;
+  platform?: string;
 }): Promise<{ ok: boolean; activated?: boolean; state?: PublicActivationState; error?: string }> {
   const baseUrl = getControlApiBaseUrl();
   try {
@@ -1166,7 +1167,11 @@ export async function verifyActivationCode(params: {
     const res = await fetch(`${baseUrl}/api/activation/verify`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ deviceId: params.deviceId, code: params.code }),
+      body: JSON.stringify({
+        deviceId: params.deviceId,
+        code: params.code,
+        platform: params.platform || Platform.OS,
+      }),
       signal: controller.signal,
     });
     clearTimeout(timer);
@@ -1263,9 +1268,12 @@ export async function fetchAdminActivations(): Promise<{
 async function adminActivationAction(
   deviceId: string,
   action: "approve" | "activate-direct" | "block" | "delete",
+  payload?: Record<string, unknown>,
 ): Promise<{
   ok: boolean;
   activationCode?: string;
+  maxDevices?: number;
+  allowedPlatforms?: "both" | "android" | "windows";
   whatsappSendUrl?: string;
   request?: AdminActivationItem;
   error?: string;
@@ -1283,7 +1291,8 @@ async function adminActivationAction(
     const timer = setTimeout(() => controller.abort(), 12000);
     const res = await fetch(url, {
       method: isDelete ? "DELETE" : "POST",
-      headers,
+      headers: payload ? { "Content-Type": "application/json", ...headers } : headers,
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
       signal: controller.signal,
     });
     clearTimeout(timer);
@@ -1294,6 +1303,8 @@ async function adminActivationAction(
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       activationCode?: string;
+      maxDevices?: number;
+      allowedPlatforms?: "both" | "android" | "windows";
       whatsappSendUrl?: string;
       request?: AdminActivationItem;
       error?: string;
@@ -1305,7 +1316,10 @@ async function adminActivationAction(
   }
 }
 
-export const approveAdminActivation = (deviceId: string) => adminActivationAction(deviceId, "approve");
+export const approveAdminActivation = (
+  deviceId: string,
+  options?: { maxDevices?: number; allowedPlatforms?: "both" | "android" | "windows" },
+) => adminActivationAction(deviceId, "approve", options);
 export const directActivateAdminDevice = (deviceId: string) => adminActivationAction(deviceId, "activate-direct");
 export const blockAdminActivation = (deviceId: string) => adminActivationAction(deviceId, "block");
 export const deleteAdminActivation = (deviceId: string) => adminActivationAction(deviceId, "delete");

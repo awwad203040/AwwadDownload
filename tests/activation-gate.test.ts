@@ -212,5 +212,127 @@ describe("Phone / WhatsApp Activation Gate", () => {
       });
       expect(blockedReq.status).toBe(403);
     });
+
+    it("supports one code across maxDevices (e.g. phone + PC), enforces allowedPlatforms, frees slot on delete, and filters admin list", async () => {
+      const loginRes = await fetch(`${baseUrl}/api/admin/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: ADMIN_EMAIL, password: ADMIN_PASS }),
+      });
+      const { token } = (await loginRes.json()) as { token: string };
+
+      // Configure defaults: 2 devices (phone + PC), both platforms, admin list filter = windows
+      const cfgRes = await fetch(`${baseUrl}/api/admin/activation-gate`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          enabled: true,
+          maxDevicesPerCode: 2,
+          allowedPlatforms: "both",
+          adminListFilter: "windows",
+        }),
+      });
+      expect(cfgRes.status).toBe(200);
+      const cfgJson = (await cfgRes.json()) as {
+        activationGate: { maxDevicesPerCode: number; allowedPlatforms: string; adminListFilter: string };
+      };
+      expect(cfgJson.activationGate.maxDevicesPerCode).toBe(2);
+      expect(cfgJson.activationGate.allowedPlatforms).toBe("both");
+      expect(cfgJson.activationGate.adminListFilter).toBe("windows");
+
+      // User registers phone
+      await fetch(`${baseUrl}/api/activation/request`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deviceId: "phone-multi-1", phone: "01001234567", name: "محمود", platform: "android" }),
+      });
+
+      // Approve using global maxDevices=2, allowedPlatforms="both"
+      const appRes = await fetch(`${baseUrl}/api/admin/activations/phone-multi-1/approve`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(appRes.status).toBe(200);
+      const appJson = (await appRes.json()) as {
+        activationCode: string;
+        maxDevices: number;
+        allowedPlatforms: string;
+        whatsappSendUrl: string;
+      };
+      expect(appJson.maxDevices).toBe(2);
+      expect(appJson.allowedPlatforms).toBe("both");
+      expect(decodeURIComponent(appJson.whatsappSendUrl)).toContain("جهازان");
+
+      // Redeem #1 on Android phone
+      const r1 = await fetch(`${baseUrl}/api/activation/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deviceId: "phone-multi-1", code: appJson.activationCode, platform: "android" }),
+      });
+      expect(r1.status).toBe(200);
+
+      // Redeem #2 on Windows PC WITHOUT registering phone first
+      const r2 = await fetch(`${baseUrl}/api/activation/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deviceId: "pc-multi-1", code: appJson.activationCode, platform: "windows" }),
+      });
+      expect(r2.status).toBe(200);
+      const r2Json = (await r2.json()) as { activated: boolean; usedDevicesCount: number; maxDevices: number };
+      expect(r2Json.activated).toBe(true);
+      expect(r2Json.usedDevicesCount).toBe(2);
+      expect(r2Json.maxDevices).toBe(2);
+
+      // Redeem #3 on another device MUST be rejected (maxDevices = 2 reached)
+      const r3 = await fetch(`${baseUrl}/api/activation/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deviceId: "phone-extra-3", code: appJson.activationCode, platform: "android" }),
+      });
+      expect(r3.status).toBe(403);
+
+      // Admin platform filter returns only matching platform
+      const winListRes = await fetch(`${baseUrl}/api/admin/activations?platform=windows`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const winList = (await winListRes.json()) as { requests: Array<{ deviceId: string; platform: string; usedDevicesCount: number }> };
+      expect(winList.requests.every((x) => x.platform === "windows")).toBe(true);
+      expect(winList.requests.find((x) => x.deviceId === "pc-multi-1")?.usedDevicesCount).toBe(2);
+
+      // Delete pc-multi-1 -> frees slot so a replacement PC can redeem the same code
+      const delRes = await fetch(`${baseUrl}/api/admin/activations/pc-multi-1`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(delRes.status).toBe(200);
+
+      const r4 = await fetch(`${baseUrl}/api/activation/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deviceId: "pc-replacement-2", code: appJson.activationCode, platform: "windows" }),
+      });
+      expect(r4.status).toBe(200);
+
+      // Android-only code rejects Windows PC
+      await fetch(`${baseUrl}/api/activation/request`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deviceId: "android-only-1", phone: "01112223334", platform: "android" }),
+      });
+      const aoApprove = (await (
+        await fetch(`${baseUrl}/api/admin/activations/android-only-1/approve`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ maxDevices: 2, allowedPlatforms: "android" }),
+        })
+      ).json()) as { activationCode: string };
+
+      const blockedPc = await fetch(`${baseUrl}/api/activation/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deviceId: "pc-should-fail", code: aoApprove.activationCode, platform: "windows" }),
+      });
+      expect(blockedPc.status).toBe(403);
+    });
   });
 });
