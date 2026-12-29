@@ -5,12 +5,15 @@ import { Platform } from "react-native";
 import {
   DEFAULT_APP_CONTROL_CONFIG,
   normalizeAppControlConfig,
+  type ActivationGateConfig,
+  type ActivationRequestRecord,
   type AdBannerItem,
   type AdSubmissionItem,
   type AdminDashboardStats,
   type AppControlConfig,
   type BroadcastMessage,
   type DeviceConversation,
+  type PublicActivationState,
 } from "@/shared/app-control";
 
 /**
@@ -1033,3 +1036,277 @@ export async function deleteAdSubmission(
     return { ok: false, error: "تعذّر الاتصال بالسيرفر لحذف الطلب." };
   }
 }
+
+export type AdminActivationItem = ActivationRequestRecord & {
+  whatsappSendUrl?: string;
+};
+
+const ACTIVATION_CACHE_KEY = "awadload.activation-state.v1";
+
+export async function loadCachedActivationState(deviceId: string): Promise<PublicActivationState | null> {
+  try {
+    const raw = await AsyncStorage.getItem(ACTIVATION_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PublicActivationState;
+    if (parsed && parsed.deviceId === deviceId) return parsed;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveCachedActivationState(state: PublicActivationState): Promise<void> {
+  try {
+    await AsyncStorage.setItem(ACTIVATION_CACHE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export async function fetchDeviceActivationStatus(deviceId: string): Promise<{
+  ok: boolean;
+  enabled: boolean;
+  adminWhatsapp: string;
+  message: string;
+  state: PublicActivationState | null;
+}> {
+  const fallbackConfig = currentConfig.activationGate;
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    const res = await fetch(
+      `${baseUrl}/api/activation/status?deviceId=${encodeURIComponent(deviceId)}&_t=${Date.now()}`,
+      { cache: "no-store", signal: controller.signal },
+    );
+    clearTimeout(timer);
+    if (!res.ok) {
+      return {
+        ok: false,
+        enabled: fallbackConfig.enabled,
+        adminWhatsapp: fallbackConfig.adminWhatsapp,
+        message: fallbackConfig.message,
+        state: await loadCachedActivationState(deviceId),
+      };
+    }
+    const data = (await res.json()) as {
+      ok?: boolean;
+      enabled?: boolean;
+      adminWhatsapp?: string;
+      message?: string;
+      state?: PublicActivationState;
+    };
+    if (data.state) {
+      await saveCachedActivationState(data.state);
+    }
+    return {
+      ok: true,
+      enabled: data.enabled === true,
+      adminWhatsapp: data.adminWhatsapp || fallbackConfig.adminWhatsapp,
+      message: data.message || fallbackConfig.message,
+      state: data.state || null,
+    };
+  } catch {
+    return {
+      ok: false,
+      enabled: fallbackConfig.enabled,
+      adminWhatsapp: fallbackConfig.adminWhatsapp,
+      message: fallbackConfig.message,
+      state: await loadCachedActivationState(deviceId),
+    };
+  }
+}
+
+export async function submitActivationRequest(params: {
+  deviceId: string;
+  phone: string;
+  name?: string;
+  platform?: string;
+}): Promise<{ ok: boolean; state?: PublicActivationState; whatsappContactUrl?: string; error?: string }> {
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const res = await fetch(`${baseUrl}/api/activation/request`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        deviceId: params.deviceId,
+        phone: params.phone,
+        name: params.name || "",
+        platform: params.platform || Platform.OS,
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      state?: PublicActivationState;
+      whatsappContactUrl?: string;
+      error?: string;
+    };
+    if (data.state) await saveCachedActivationState(data.state);
+    if (res.ok && data.ok) {
+      return { ok: true, state: data.state, whatsappContactUrl: data.whatsappContactUrl || data.state?.whatsappContactUrl };
+    }
+    return { ok: false, state: data.state, error: data.error || "تعذّر تسجيل رقم الهاتف." };
+  } catch {
+    return { ok: false, error: "تعذّر الاتصال بالسيرفر لتسجيل الرقم." };
+  }
+}
+
+export async function verifyActivationCode(params: {
+  deviceId: string;
+  code: string;
+}): Promise<{ ok: boolean; activated?: boolean; state?: PublicActivationState; error?: string }> {
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const res = await fetch(`${baseUrl}/api/activation/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceId: params.deviceId, code: params.code }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      activated?: boolean;
+      state?: PublicActivationState;
+      error?: string;
+    };
+    if (data.state) await saveCachedActivationState(data.state);
+    if (res.ok && data.ok && data.activated) {
+      return { ok: true, activated: true, state: data.state };
+    }
+    return { ok: false, error: data.error || "كود التفعيل غير صحيح." };
+  } catch {
+    return { ok: false, error: "تعذّر الاتصال بالسيرفر للتحقق من الكود." };
+  }
+}
+
+export async function saveAdminActivationGate(
+  gate: Partial<ActivationGateConfig>,
+): Promise<{ ok: boolean; config?: AppControlConfig; error?: string; unauthorized?: boolean }> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, unauthorized: true, error: "يرجى تسجيل الدخول كمسؤول أولًا." };
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const res = await fetch(`${baseUrl}/api/admin/activation-gate`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(gate),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, unauthorized: true, error: "انتهت جلسة المسؤول." };
+    }
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; config?: unknown; error?: string };
+    if (res.ok && data.ok && data.config) {
+      const normalized = normalizeAppControlConfig(data.config);
+      await AsyncStorage.setItem(CONTROL_STORAGE_KEY, JSON.stringify(normalized)).catch(() => undefined);
+      notify(normalized);
+      notifySyncStatus("online");
+      return { ok: true, config: normalized };
+    }
+    return { ok: false, error: data.error || "تعذّر حفظ إعدادات التفعيل." };
+  } catch {
+    return { ok: false, error: "تعذّر الاتصال بالسيرفر." };
+  }
+}
+
+export async function fetchAdminActivations(): Promise<{
+  ok: boolean;
+  requests: AdminActivationItem[];
+  pendingCount: number;
+  unauthorized?: boolean;
+}> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, requests: [], pendingCount: 0, unauthorized: true };
+  const baseUrl = getControlApiBaseUrl();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const res = await fetch(`${baseUrl}/api/admin/activations?_t=${Date.now()}`, {
+      headers,
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, requests: [], pendingCount: 0, unauthorized: true };
+    }
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      requests?: AdminActivationItem[];
+      pendingCount?: number;
+    };
+    if (res.ok && data.ok) {
+      return {
+        ok: true,
+        requests: Array.isArray(data.requests) ? data.requests : [],
+        pendingCount: Number(data.pendingCount || 0),
+      };
+    }
+    return { ok: false, requests: [], pendingCount: 0 };
+  } catch {
+    return { ok: false, requests: [], pendingCount: 0 };
+  }
+}
+
+async function adminActivationAction(
+  deviceId: string,
+  action: "approve" | "activate-direct" | "block" | "delete",
+): Promise<{
+  ok: boolean;
+  activationCode?: string;
+  whatsappSendUrl?: string;
+  request?: AdminActivationItem;
+  error?: string;
+  unauthorized?: boolean;
+}> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return { ok: false, unauthorized: true, error: "يرجى تسجيل الدخول كمسؤول أولًا." };
+  const baseUrl = getControlApiBaseUrl();
+  const isDelete = action === "delete";
+  const url = isDelete
+    ? `${baseUrl}/api/admin/activations/${encodeURIComponent(deviceId)}`
+    : `${baseUrl}/api/admin/activations/${encodeURIComponent(deviceId)}/${action}`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const res = await fetch(url, {
+      method: isDelete ? "DELETE" : "POST",
+      headers,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (res.status === 401 || res.status === 403) {
+      await logoutAdmin();
+      return { ok: false, unauthorized: true, error: "انتهت جلسة المسؤول." };
+    }
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      activationCode?: string;
+      whatsappSendUrl?: string;
+      request?: AdminActivationItem;
+      error?: string;
+    };
+    if (res.ok && data.ok) return { ok: true, ...data };
+    return { ok: false, error: data.error || "تعذّر تنفيذ الإجراء." };
+  } catch {
+    return { ok: false, error: "تعذّر الاتصال بالسيرفر." };
+  }
+}
+
+export const approveAdminActivation = (deviceId: string) => adminActivationAction(deviceId, "approve");
+export const directActivateAdminDevice = (deviceId: string) => adminActivationAction(deviceId, "activate-direct");
+export const blockAdminActivation = (deviceId: string) => adminActivationAction(deviceId, "block");
+export const deleteAdminActivation = (deviceId: string) => adminActivationAction(deviceId, "delete");
+

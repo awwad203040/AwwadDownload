@@ -23,11 +23,16 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { AdBanner } from "@/components/ad-banner";
 import {
   approveAdSubmission,
+  approveAdminActivation,
   approveAndPublishAdminAd,
+  blockAdminActivation,
   createAdminAd,
+  deleteAdminActivation,
   deleteAdminAd,
   deleteAdminBroadcast,
   deleteAdSubmission,
+  directActivateAdminDevice,
+  fetchAdminActivations,
   fetchAdminControlState,
   fetchAdminConversations,
   fetchAdminStats,
@@ -40,6 +45,7 @@ import {
   markAdminConversationRead,
   replyAdminConversation,
   resetAdminControlConfig,
+  saveAdminActivationGate,
   saveAdminControlConfig,
   saveAdminVideoPolicy,
   sendAdminBroadcast,
@@ -48,10 +54,12 @@ import {
   updateAdminAd,
   uploadAdMediaFile,
   verifyAdminSessionWithServer,
+  type AdminActivationItem,
   type RemoteSyncStatus,
 } from "@/lib/app-control";
 import { applyAvailableUpdate } from "@/lib/app-update";
 import {
+  activationStatusLabel,
   AD_ACCENT_COLORS,
   AD_CONTENT_TYPES,
   AD_DURATION_PRESETS,
@@ -65,7 +73,9 @@ import {
   parseKeywordsInput,
   parsePhrasesInput,
   remainingAdTimeLabel,
+  shortDeviceCode,
   VIDEO_CATEGORY_CATALOG,
+  type ActivationGateConfig,
   type AdBannerItem,
   type AdContentType,
   type AdFlashStyle,
@@ -96,7 +106,7 @@ const C = {
   dangerBg: "#FEECEB",
 };
 
-type AdminTab = "ads" | "blocklist" | "policy" | "messages" | "requests" | "items" | "app";
+type AdminTab = "ads" | "activations" | "blocklist" | "policy" | "messages" | "requests" | "items" | "app";
 
 const PLATFORM_KEYS: SupportedPlatformKey[] = ["YouTube", "TikTok", "Instagram", "Facebook", "X"];
 const SHORTCUT_ICONS = [
@@ -154,6 +164,10 @@ export default function AdminPanelScreen() {
   const [newAllowedUrlInput, setNewAllowedUrlInput] = useState("");
   const [newAllowedWordInput, setNewAllowedWordInput] = useState("");
   const [newAllowedPhraseInput, setNewAllowedPhraseInput] = useState("");
+  const [activationRequests, setActivationRequests] = useState<AdminActivationItem[]>([]);
+  const [activationPendingCount, setActivationPendingCount] = useState(0);
+  const [agWaText, setAgWaText] = useState(() => getCachedAppControlConfig().activationGate.adminWhatsapp);
+  const [agMsgText, setAgMsgText] = useState(() => getCachedAppControlConfig().activationGate.message);
 
   const [saving, setSaving] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
@@ -212,14 +226,21 @@ export default function AdminPanelScreen() {
   }, [router]);
 
   const refreshAdminDashboard = useCallback(async () => {
-    const [stateRes, statsRes, subsRes, convRes, bcs] = await Promise.all([
+    const [stateRes, statsRes, subsRes, convRes, actRes, bcs] = await Promise.all([
       fetchAdminControlState(),
       fetchAdminStats(),
       fetchPendingAdSubmissions(),
       fetchAdminConversations(),
+      fetchAdminActivations(),
       fetchBroadcasts(),
     ]);
-    if (stateRes.unauthorized || statsRes.unauthorized || subsRes.unauthorized || convRes.unauthorized) {
+    if (
+      stateRes.unauthorized ||
+      statsRes.unauthorized ||
+      subsRes.unauthorized ||
+      convRes.unauthorized ||
+      actRes.unauthorized
+    ) {
       handleUnauthorized();
       return;
     }
@@ -228,12 +249,139 @@ export default function AdminPanelScreen() {
       setVpBlockedText(stateRes.config.videoPolicy.blockedKeywords.join("، "));
       setVpAllowedText(stateRes.config.videoPolicy.allowedKeywords.join("، "));
       setVpMaxDurText(String(stateRes.config.videoPolicy.maxDurationMinutes || 0));
+      setAgWaText(stateRes.config.activationGate.adminWhatsapp);
+      setAgMsgText(stateRes.config.activationGate.message);
     }
     if (statsRes.ok && statsRes.stats) setStats(statsRes.stats);
     if (subsRes.ok) setPendingSubmissions(subsRes.submissions);
     if (convRes.ok) setConversations(convRes.conversations);
+    if (actRes.ok) {
+      setActivationRequests(actRes.requests);
+      setActivationPendingCount(actRes.pendingCount);
+    }
     setBroadcasts(bcs);
   }, [handleUnauthorized]);
+
+  const persistActivationGatePatch = async (
+    patch: Partial<ActivationGateConfig>,
+    successMsg: string,
+  ) => {
+    if (saving) return;
+    setSaving(true);
+    setStatusIsWarning(false);
+    try {
+      const res = await saveAdminActivationGate({
+        ...draft.activationGate,
+        adminWhatsapp: agWaText.trim() || draft.activationGate.adminWhatsapp,
+        message: agMsgText.trim() || draft.activationGate.message,
+        ...patch,
+      });
+      if (res.unauthorized) {
+        handleUnauthorized();
+        return;
+      }
+      if (res.ok && res.config) {
+        setDraft(res.config);
+        setAgWaText(res.config.activationGate.adminWhatsapp);
+        setAgMsgText(res.config.activationGate.message);
+        setStatusMsg(successMsg);
+      } else {
+        setStatusIsWarning(true);
+        setStatusMsg(res.error || "تعذّر حفظ إعدادات التفعيل.");
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleApproveActivation = async (item: AdminActivationItem) => {
+    if (saving) return;
+    setSaving(true);
+    setStatusIsWarning(false);
+    try {
+      const res = await approveAdminActivation(item.deviceId);
+      if (res.unauthorized) {
+        handleUnauthorized();
+        return;
+      }
+      if (res.ok && res.activationCode) {
+        setStatusMsg(`تمت الموافقة وتوليد الكود: ${res.activationCode} — اضغط إرسال على واتساب لإبلاغ المستخدم ✓`);
+        await refreshAdminDashboard();
+        if (res.whatsappSendUrl) {
+          Alert.alert(
+            "تمت الموافقة وتوليد كود التفعيل",
+            `الكود الخاص بالرقم ${item.phone} هو:\n\n${res.activationCode}\n\nهل تريد فتح واتساب الآن لإرسال الكود للمستخدم؟`,
+            [
+              { text: "لاحقًا", style: "cancel" },
+              {
+                text: "إرسال عبر واتساب",
+                onPress: () => void Linking.openURL(res.whatsappSendUrl!).catch(() => undefined),
+              },
+            ],
+          );
+        }
+      } else {
+        setStatusIsWarning(true);
+        setStatusMsg(res.error || "تعذّر الموافقة على الطلب.");
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDirectActivate = async (deviceId: string) => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      const res = await directActivateAdminDevice(deviceId);
+      if (res.unauthorized) { handleUnauthorized(); return; }
+      if (res.ok) {
+        setStatusIsWarning(false);
+        setStatusMsg("تم تفعيل الجهاز مباشرةً للتحميل ✓");
+        await refreshAdminDashboard();
+      } else {
+        setStatusIsWarning(true);
+        setStatusMsg(res.error || "تعذّر تفعيل الجهاز.");
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleBlockActivation = async (deviceId: string) => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      const res = await blockAdminActivation(deviceId);
+      if (res.unauthorized) { handleUnauthorized(); return; }
+      if (res.ok) {
+        setStatusIsWarning(false);
+        setStatusMsg("تم إيقاف صلاحية التحميل لهذا الجهاز ✓");
+        await refreshAdminDashboard();
+      } else {
+        setStatusIsWarning(true);
+        setStatusMsg(res.error || "تعذّر إيقاف الجهاز.");
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteActivation = async (deviceId: string) => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      const res = await deleteAdminActivation(deviceId);
+      if (res.unauthorized) { handleUnauthorized(); return; }
+      if (res.ok) {
+        setStatusIsWarning(false);
+        setStatusMsg("تم حذف طلب التفعيل ✓");
+        await refreshAdminDashboard();
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const updatePolicyDraft = (patch: Partial<VideoDownloadPolicy>) => {
     setDraft((prev) => ({
@@ -1064,6 +1212,11 @@ export default function AdminPanelScreen() {
         {[
           { key: "ads", label: "الإعلانات", icon: "bullhorn-outline" },
           {
+            key: "activations",
+            label: activationPendingCount > 0 ? `التفعيلات (${activationPendingCount})` : "التفعيلات",
+            icon: "whatsapp",
+          },
+          {
             key: "blocklist",
             label: (() => {
               const total =
@@ -1119,6 +1272,175 @@ export default function AdminPanelScreen() {
       )}
 
       <ScrollView contentContainerStyle={s.page} showsVerticalScrollIndicator={false}>
+        {/* TAB: PHONE / WHATSAPP ACTIVATION GATE */}
+        {tab === "activations" && (
+          <>
+            <View style={s.card}>
+              <View style={s.rowBetween}>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.cardTitle}>تفعيل التحميل برقم الهاتف والواتساب</Text>
+                  <Text style={s.mutedNote}>
+                    {draft.activationGate.enabled
+                      ? "الميزة مفعّلة حاليًا — لا يُسمح بالتحميل إلا بعد تسجيل الرقم وموافقتك."
+                      : "الميزة متوقفة حاليًا — جميع المستخدمين يمكنهم التحميل بحرية."}
+                  </Text>
+                </View>
+                <Switch
+                  value={draft.activationGate.enabled}
+                  disabled={saving}
+                  onValueChange={(v) =>
+                    void persistActivationGatePatch(
+                      { enabled: v },
+                      v
+                        ? "تم تفعيل اشتراط التفعيل عبر واتساب قبل التحميل ✓"
+                        : "تم إيقاف اشتراط التفعيل — التحميل مفتوح الآن للجميع ✓",
+                    )
+                  }
+                  trackColor={{ false: "#D2DDD7", true: "#86D2BE" }}
+                  thumbColor={draft.activationGate.enabled ? C.green : "#F4F6F5"}
+                />
+              </View>
+
+              <Text style={s.fieldLabel}>رقم واتساب المسؤول (الذي يتواصل معه المستخدم)</Text>
+              <TextInput
+                value={agWaText}
+                onChangeText={setAgWaText}
+                placeholder="00201005352684"
+                placeholderTextColor="#8B9B97"
+                keyboardType="phone-pad"
+                style={s.input}
+                textAlign="left"
+              />
+              <Text style={s.fieldLabel}>الرسالة التي تظهر للمستخدم غير المفعّل</Text>
+              <TextInput
+                value={agMsgText}
+                onChangeText={setAgMsgText}
+                placeholder="التحميل مفعّل للمستخدمين المعتمدين فقط..."
+                placeholderTextColor="#8B9B97"
+                style={[s.input, { minHeight: 54, textAlignVertical: "top" }]}
+                multiline
+                textAlign="right"
+              />
+              <Pressable
+                disabled={saving}
+                onPress={() =>
+                  void persistActivationGatePatch({}, "تم حفظ إعدادات التفعيل مع الحفاظ على جميع الإعدادات الأخرى ✓")
+                }
+                style={[s.addBtn, saving && { opacity: 0.6 }]}
+              >
+                <MaterialCommunityIcons name="content-save-check-outline" size={18} color={C.white} />
+                <Text style={s.addBtnText}>حفظ رقم الواتساب والرسالة</Text>
+              </Pressable>
+            </View>
+
+            <View style={s.card}>
+              <View style={s.rowBetween}>
+                <Text style={s.cardTitle}>طلبات التفعيل والأجهزة ({activationRequests.length})</Text>
+                <Pressable onPress={() => void refreshAdminDashboard()} style={[s.editBtn, { flex: 0, paddingHorizontal: 10 }]}>
+                  <Text style={s.editBtnText}>تحديث</Text>
+                </Pressable>
+              </View>
+              {activationRequests.length === 0 ? (
+                <Text style={s.mutedNote}>لا توجد طلبات تفعيل مسجّلة حتى الآن.</Text>
+              ) : (
+                activationRequests.map((item) => {
+                  const isPending = item.status === "pending";
+                  const isApproved = item.status === "approved";
+                  const isActivated = item.status === "activated";
+                  const isBlocked = item.status === "blocked";
+                  return (
+                    <View
+                      key={item.deviceId}
+                      style={[
+                        s.itemCard,
+                        isPending && { borderColor: "#FCD34D", backgroundColor: "#FFFDF5" },
+                        isActivated && { borderColor: "#86EFAC", backgroundColor: "#F0FDF4" },
+                        isBlocked && { borderColor: "#FECACA", backgroundColor: "#FFF5F5" },
+                      ]}
+                    >
+                      <View style={s.rowBetween}>
+                        <Text style={[s.itemTitle, { textAlign: "left" }]}>{item.phone}</Text>
+                        <Text
+                          style={[
+                            s.metaChip,
+                            isPending && { backgroundColor: C.warnBg, color: C.warnText },
+                            isApproved && { backgroundColor: "#DBEAFE", color: "#1E40AF" },
+                            isActivated && { backgroundColor: C.mint, color: C.greenDark },
+                            isBlocked && { backgroundColor: C.dangerBg, color: C.danger },
+                          ]}
+                        >
+                          {activationStatusLabel(item.status)}
+                        </Text>
+                      </View>
+                      <View style={s.metaRow}>
+                        {!!item.name && <Text style={s.metaChip}>الاسم: {item.name}</Text>}
+                        <Text style={s.metaChip}>جهاز: {shortDeviceCode(item.deviceId)}</Text>
+                        <Text style={s.metaChip}>{item.platform === "windows" ? "كمبيوتر" : "أندرويد"}</Text>
+                        {!!item.activationCode && (
+                          <Text style={[s.metaChip, { backgroundColor: "#152F35", color: C.white }]}>
+                            الكود: {item.activationCode}
+                          </Text>
+                        )}
+                      </View>
+
+                      <View style={[s.actionRow, { flexWrap: "wrap" }]}>
+                        <Pressable
+                          disabled={saving}
+                          onPress={() => void handleApproveActivation(item)}
+                          style={[s.approvePublishBtnSmall, { minWidth: 130 }]}
+                        >
+                          <MaterialCommunityIcons name="key-outline" size={14} color={C.white} />
+                          <Text style={s.approvePublishBtnText}>
+                            {isApproved ? "تجديد الكود" : "موافقة وتوليد كود"}
+                          </Text>
+                        </Pressable>
+
+                        {!!item.whatsappSendUrl && (
+                          <Pressable
+                            onPress={() => void Linking.openURL(item.whatsappSendUrl!).catch(() => undefined)}
+                            style={[s.approvePublishBtnSmall, { backgroundColor: "#16A34A", minWidth: 130 }]}
+                          >
+                            <MaterialCommunityIcons name="whatsapp" size={15} color={C.white} />
+                            <Text style={s.approvePublishBtnText}>إرسال الكود واتساب</Text>
+                          </Pressable>
+                        )}
+
+                        {!isActivated && (
+                          <Pressable
+                            disabled={saving}
+                            onPress={() => void handleDirectActivate(item.deviceId)}
+                            style={[s.editBtn, { minWidth: 95 }]}
+                          >
+                            <Text style={s.editBtnText}>تفعيل مباشر</Text>
+                          </Pressable>
+                        )}
+
+                        {!isBlocked && (
+                          <Pressable
+                            disabled={saving}
+                            onPress={() => void handleBlockActivation(item.deviceId)}
+                            style={[s.delBtn, { minWidth: 70 }]}
+                          >
+                            <Text style={s.delBtnText}>إيقاف</Text>
+                          </Pressable>
+                        )}
+
+                        <Pressable
+                          disabled={saving}
+                          onPress={() => void handleDeleteActivation(item.deviceId)}
+                          style={[s.previewBtn, { flex: 0, paddingHorizontal: 10 }]}
+                        >
+                          <MaterialCommunityIcons name="trash-can-outline" size={14} color={C.danger} />
+                        </Pressable>
+                      </View>
+                    </View>
+                  );
+                })
+              )}
+            </View>
+          </>
+        )}
+
         {/* TAB: CUSTOM BLOCKLIST & ALLOWLIST (URLS, WORDS, PHRASES/SENTENCES) */}
         {tab === "blocklist" && (
           <>

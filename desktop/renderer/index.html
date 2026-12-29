@@ -325,6 +325,27 @@
               <button id="clearUrlBtn" class="btn btn-secondary">مسح</button>
             </div>
 
+            <div id="pcActivationGateSlot" style="display:none;background:#fffdf5;border:1.5px solid #fcd34d;border-radius:14px;padding:12px;flex-direction:column;gap:8px">
+              <div class="row-between">
+                <strong style="font-size:14px;color:#152f35">تفعيل التحميل عبر واتساب</strong>
+                <button type="button" id="pcActRefreshBtn" class="chip-btn">تحديث الحالة</button>
+              </div>
+              <p id="pcActMessage" class="muted" style="color:#78350f;font-weight:700"></p>
+              <div class="url-row">
+                <input id="pcActPhoneInput" class="input" dir="ltr" placeholder="رقم الهاتف مع رمز الدولة (مثال: +201001234567)" />
+                <input id="pcActNameInput" class="input" placeholder="الاسم (اختياري)" style="max-width:190px" />
+                <button type="button" id="pcActRequestBtn" class="btn btn-primary">تسجيل الرقم</button>
+              </div>
+              <div id="pcActPendingWrap" style="display:none;flex-direction:column;gap:8px">
+                <button type="button" id="pcActWaBtn" class="btn" style="background:#15803d;color:#fff">التواصل مع المسؤول عبر واتساب للحصول على الكود</button>
+                <div class="url-row">
+                  <input id="pcActCodeInput" class="input" dir="ltr" placeholder="أدخل كود التفعيل (6 أرقام)" style="max-width:240px;font-weight:800" />
+                  <button type="button" id="pcActVerifyBtn" class="btn btn-primary">تفعيل الآن</button>
+                </div>
+              </div>
+              <div id="pcActFeedback" class="muted" style="font-weight:700"></div>
+            </div>
+
             <div id="blockedCardSlot" style="display:none"></div>
             <div id="downloadErrorSlot" class="err-box" style="display:none"></div>
             <div id="downloadStatusSlot" class="ok-box" style="display:none"></div>
@@ -408,6 +429,23 @@
               </div>
               <div id="adminStatsGrid" class="stats-grid"></div>
               <div id="adminFeedback" class="ok-box" style="display:none"></div>
+            </div>
+
+            <!-- Admin: Phone / WhatsApp Activation Gate -->
+            <div class="card" id="pcAdminActivationsCard">
+              <div class="row-between">
+                <strong style="font-size:15px">تفعيل التحميل برقم الهاتف والواتساب</strong>
+                <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:800;cursor:pointer">
+                  <input type="checkbox" id="pcAgEnabled" /> تفعيل الميزة
+                </label>
+              </div>
+              <p class="muted">عند تفعيلها، لا يستطيع أحد التحميل إلا بعد تسجيل رقم هاتفه والتواصل معك عبر واتساب وإدخال كود التفعيل الذي ترسله له بعد موافقتك.</p>
+              <div class="url-row">
+                <input id="pcAgWa" class="input" dir="ltr" placeholder="00201005352684" style="max-width:220px" />
+                <input id="pcAgMsg" class="input" placeholder="الرسالة التي تظهر للمستخدم غير المفعّل..." />
+                <button type="button" id="savePcAgBtn" class="btn btn-primary">حفظ</button>
+              </div>
+              <div id="pcAdminActivationsList" style="display:flex;flex-direction:column;gap:8px"></div>
             </div>
 
             <!-- Admin: Video Types Policy -->

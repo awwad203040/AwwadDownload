@@ -3,15 +3,23 @@ import type http from "node:http";
 import path from "node:path";
 import {
   adContentTypeLabel,
+  buildAdminToUserCodeWhatsAppUrl,
+  buildUserToAdminWhatsAppUrl,
   clampDurationDays,
   computeExpiresAtIso,
   DEFAULT_APP_CONTROL_CONFIG,
   evaluateVideoPolicy,
   isAdCurrentlyVisible,
+  normalizeActivationCodeInput,
+  normalizeActivationGateConfig,
   normalizeAppControlConfig,
+  normalizePhoneForWhatsApp,
   normalizeVideoDownloadPolicy,
+  sanitizeActivationPhoneDisplay,
+  sanitizeActivationRequest,
   sanitizeAdBanner,
   sanitizeAdSubmission,
+  type ActivationRequestRecord,
   type AdBannerItem,
   type AdSubmissionItem,
   type AdminDashboardStats,
@@ -19,6 +27,7 @@ import {
   type BroadcastMessage,
   type DeviceChatMessage,
   type DeviceConversation,
+  type PublicActivationState,
 } from "../../shared/app-control";
 import {
   checkContentSafety,
@@ -960,6 +969,93 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
     return submissions;
   }
 
+  async function getActivationRequest(deviceId: string): Promise<ActivationRequestRecord | null> {
+    const doc = await store.get(`activationRequests/${deviceId}`);
+    if (!doc?.payloadJson?.stringValue) return null;
+    try {
+      return sanitizeActivationRequest(JSON.parse(doc.payloadJson.stringValue));
+    } catch {
+      return null;
+    }
+  }
+
+  async function saveActivationRequest(record: ActivationRequestRecord): Promise<void> {
+    await store.set(`activationRequests/${record.deviceId}`, {
+      payloadJson: { stringValue: JSON.stringify(record) },
+      status: { stringValue: record.status },
+      updatedAt: { stringValue: record.updatedAt },
+    });
+  }
+
+  async function listAllActivationRequests(): Promise<ActivationRequestRecord[]> {
+    const docs = await store.list("activationRequests");
+    const list: ActivationRequestRecord[] = [];
+    for (const doc of docs) {
+      const raw = doc.fields.payloadJson?.stringValue;
+      if (!raw) continue;
+      try {
+        const parsed = sanitizeActivationRequest(JSON.parse(raw));
+        if (parsed) list.push(parsed);
+      } catch {
+        // Ignore corrupt entry
+      }
+    }
+    const statusOrder: Record<ActivationRequestRecord["status"], number> = {
+      pending: 0,
+      approved: 1,
+      activated: 2,
+      blocked: 3,
+    };
+    list.sort((a, b) => {
+      const diff = (statusOrder[a.status] ?? 9) - (statusOrder[b.status] ?? 9);
+      if (diff !== 0) return diff;
+      return Date.parse(b.updatedAt || "0") - Date.parse(a.updatedAt || "0");
+    });
+    return list;
+  }
+
+  function toPublicActivationState(
+    deviceId: string,
+    record: ActivationRequestRecord | null,
+    adminWhatsapp: string,
+  ): PublicActivationState {
+    if (!record) {
+      return {
+        deviceId,
+        status: "none",
+        activated: false,
+        phone: "",
+        name: "",
+      };
+    }
+    return {
+      deviceId: record.deviceId,
+      status: record.status,
+      activated: record.status === "activated",
+      phone: record.phone,
+      name: record.name,
+      whatsappContactUrl: buildUserToAdminWhatsAppUrl({
+        adminWhatsapp,
+        phone: record.phone,
+        name: record.name,
+        deviceId: record.deviceId,
+        platform: record.platform,
+      }),
+      updatedAt: record.updatedAt,
+    };
+  }
+
+  function generateSixDigitCode(): string {
+    return String(crypto.randomInt(100000, 1000000));
+  }
+
+  function safeCodeEqual(a: string, b: string): boolean {
+    const bufA = Buffer.from(a, "utf8");
+    const bufB = Buffer.from(b, "utf8");
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+  }
+
   async function computeStats(): Promise<AdminDashboardStats> {
     const [config, devicesDocs, submissions, conversations] = await Promise.all([
       getConfigState(),
@@ -1274,6 +1370,151 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
         return;
       }
 
+      // Phone / WhatsApp Activation Gate (Public, strictly scoped to caller's deviceId — NEVER exposes codes)
+      if (pathname === "/api/activation/status" && method === "GET") {
+        const deviceId = sanitizeDeviceId(reqUrl.searchParams.get("deviceId"));
+        const config = await getConfigState();
+        const gate = config.activationGate;
+        if (!deviceId) {
+          sendJson(res, 200, {
+            ok: true,
+            enabled: gate.enabled,
+            adminWhatsapp: gate.adminWhatsapp,
+            message: gate.message,
+            state: toPublicActivationState("", null, gate.adminWhatsapp),
+          });
+          return;
+        }
+        const record = await getActivationRequest(deviceId);
+        sendJson(res, 200, {
+          ok: true,
+          enabled: gate.enabled,
+          adminWhatsapp: gate.adminWhatsapp,
+          message: gate.message,
+          state: toPublicActivationState(deviceId, record, gate.adminWhatsapp),
+        });
+        return;
+      }
+
+      if (pathname === "/api/activation/request" && method === "POST") {
+        if (isRateLimited(req, "act-req", 12, 10 * 60 * 1000)) {
+          sendJson(res, 429, { error: "تم إرسال عدة طلبات مؤخرًا، يرجى الانتظار قليلًا." });
+          return;
+        }
+        const body = await readJsonBody(req, 8 * 1024);
+        const deviceId = sanitizeDeviceId(body.deviceId);
+        const phone = sanitizeActivationPhoneDisplay(body.phone);
+        const normalizedPhone = normalizePhoneForWhatsApp(phone);
+        const name = typeof body.name === "string" ? body.name.trim().slice(0, 80) : "";
+        const platform = typeof body.platform === "string" ? body.platform.trim().slice(0, 24) : "android";
+
+        if (!deviceId) {
+          sendJson(res, 400, { error: "تعذّر التعرّف على رقم الجهاز، أعد فتح التطبيق وحاول مجددًا." });
+          return;
+        }
+        if (!phone || !normalizedPhone) {
+          sendJson(res, 400, { error: "أدخل رقم هاتف صحيحًا مع رمز الدولة أو رقم جوال كامل." });
+          return;
+        }
+
+        const config = await getConfigState();
+        const existing = await getActivationRequest(deviceId);
+        const nowIso = new Date(now()).toISOString();
+
+        if (existing?.status === "blocked") {
+          sendJson(res, 403, {
+            error: "تم إيقاف هذا الجهاز من التحميل بواسطة الإدارة.",
+            state: toPublicActivationState(deviceId, existing, config.activationGate.adminWhatsapp),
+          });
+          return;
+        }
+
+        if (existing?.status === "activated") {
+          sendJson(res, 200, {
+            ok: true,
+            alreadyActivated: true,
+            state: toPublicActivationState(deviceId, existing, config.activationGate.adminWhatsapp),
+          });
+          return;
+        }
+
+        const keepApproved = existing?.status === "approved" && existing.normalizedPhone === normalizedPhone;
+        const record: ActivationRequestRecord = {
+          deviceId,
+          phone,
+          normalizedPhone,
+          name: name || existing?.name || "",
+          platform: platform || existing?.platform || "android",
+          status: keepApproved ? "approved" : "pending",
+          ...(keepApproved && existing?.activationCode ? { activationCode: existing.activationCode } : {}),
+          createdAt: existing?.createdAt || nowIso,
+          updatedAt: nowIso,
+          ...(keepApproved && existing?.approvedAt ? { approvedAt: existing.approvedAt } : {}),
+        };
+        await saveActivationRequest(record);
+        const publicState = toPublicActivationState(deviceId, record, config.activationGate.adminWhatsapp);
+        sendJson(res, 200, {
+          ok: true,
+          state: publicState,
+          whatsappContactUrl: publicState.whatsappContactUrl,
+        });
+        return;
+      }
+
+      if (pathname === "/api/activation/verify" && method === "POST") {
+        if (isRateLimited(req, "act-verify", 15, 10 * 60 * 1000)) {
+          sendJson(res, 429, { error: "تم تجاوز عدد محاولات إدخال الكود مؤقتًا، انتظر قليلًا ثم حاول مجددًا." });
+          return;
+        }
+        const body = await readJsonBody(req, 8 * 1024);
+        const deviceId = sanitizeDeviceId(body.deviceId);
+        const code = normalizeActivationCodeInput(body.code);
+        if (!deviceId || !code) {
+          sendJson(res, 400, { error: "أدخل كود التفعيل المرسل إليك على واتساب." });
+          return;
+        }
+        const config = await getConfigState();
+        const existing = await getActivationRequest(deviceId);
+        if (!existing) {
+          sendJson(res, 404, { error: "سجّل رقم هاتفك أولًا ثم اطلب كود التفعيل عبر واتساب." });
+          return;
+        }
+        if (existing.status === "blocked") {
+          sendJson(res, 403, { error: "تم إيقاف هذا الجهاز من التحميل بواسطة الإدارة." });
+          return;
+        }
+        if (existing.status === "activated") {
+          sendJson(res, 200, {
+            ok: true,
+            activated: true,
+            state: toPublicActivationState(deviceId, existing, config.activationGate.adminWhatsapp),
+          });
+          return;
+        }
+        if (existing.status !== "approved" || !existing.activationCode) {
+          sendJson(res, 400, { error: "طلبك ما زال بانتظار موافقة الإدارة وإرسال الكود عبر واتساب." });
+          return;
+        }
+        if (!safeCodeEqual(code, existing.activationCode)) {
+          sendJson(res, 401, { error: "كود التفعيل غير صحيح. تأكد من الكود المرسل إليك على واتساب." });
+          return;
+        }
+        const nowIso = new Date(now()).toISOString();
+        const updated: ActivationRequestRecord = {
+          ...existing,
+          status: "activated",
+          activatedAt: nowIso,
+          updatedAt: nowIso,
+        };
+        await saveActivationRequest(updated);
+        sendJson(res, 200, {
+          ok: true,
+          activated: true,
+          state: toPublicActivationState(deviceId, updated, config.activationGate.adminWhatsapp),
+        });
+        return;
+      }
+
       // Anonymous Device Registration (internal deviceId only — no name, no email, no login)
       if (pathname === "/api/devices/register" && method === "POST") {
         if (isRateLimited(req, "device-reg", 60, 60 * 1000)) {
@@ -1555,6 +1796,10 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
             typeof bodyRec.videoPolicy === "object" && bodyRec.videoPolicy !== null && !Array.isArray(bodyRec.videoPolicy)
               ? (bodyRec.videoPolicy as Record<string, unknown>)
               : {};
+          const bodyAg =
+            typeof bodyRec.activationGate === "object" && bodyRec.activationGate !== null && !Array.isArray(bodyRec.activationGate)
+              ? (bodyRec.activationGate as Record<string, unknown>)
+              : {};
           const merged = normalizeAppControlConfig({
             ...existing,
             ...bodyRec,
@@ -1567,6 +1812,10 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
                   ? (bodyVp.categories as Record<string, unknown>)
                   : {}),
               },
+            },
+            activationGate: {
+              ...existing.activationGate,
+              ...bodyAg,
             },
           });
           const saved = await saveConfigState(merged);
@@ -1593,6 +1842,133 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
             videoPolicy: nextPolicy,
           });
           sendJson(res, 200, { ok: true, videoPolicy: saved.videoPolicy, config: saved });
+          return;
+        }
+
+        if (pathname === "/api/admin/activation-gate" && method === "PUT") {
+          const body = await readJsonBody(req);
+          const config = await getConfigState();
+          const bodyRec = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+          const nextGate = normalizeActivationGateConfig({
+            ...config.activationGate,
+            ...bodyRec,
+          });
+          const saved = await saveConfigState({
+            ...config,
+            activationGate: nextGate,
+          });
+          sendJson(res, 200, { ok: true, activationGate: saved.activationGate, config: saved });
+          return;
+        }
+
+        if (pathname === "/api/admin/activations" && method === "GET") {
+          const [config, requests] = await Promise.all([
+            getConfigState(),
+            listAllActivationRequests(),
+          ]);
+          const enriched = requests.map((item) => ({
+            ...item,
+            whatsappSendUrl: item.activationCode
+              ? buildAdminToUserCodeWhatsAppUrl({
+                  userPhone: item.normalizedPhone || item.phone,
+                  code: item.activationCode,
+                  name: item.name,
+                  deviceId: item.deviceId,
+                })
+              : "",
+          }));
+          sendJson(res, 200, {
+            ok: true,
+            gate: config.activationGate,
+            requests: enriched,
+            pendingCount: enriched.filter((r) => r.status === "pending").length,
+          });
+          return;
+        }
+
+        if (pathname.startsWith("/api/admin/activations/") && pathname.endsWith("/approve") && method === "POST") {
+          const rawId = decodeURIComponent(pathname.slice("/api/admin/activations/".length, -"/approve".length));
+          const deviceId = sanitizeDeviceId(rawId);
+          const existing = deviceId ? await getActivationRequest(deviceId) : null;
+          if (!existing) {
+            sendJson(res, 404, { error: "طلب التفعيل غير موجود" });
+            return;
+          }
+          const code = generateSixDigitCode();
+          const nowIso = new Date(now()).toISOString();
+          const updated: ActivationRequestRecord = {
+            ...existing,
+            status: "approved",
+            activationCode: code,
+            approvedAt: nowIso,
+            updatedAt: nowIso,
+          };
+          await saveActivationRequest(updated);
+          const whatsappSendUrl = buildAdminToUserCodeWhatsAppUrl({
+            userPhone: updated.normalizedPhone || updated.phone,
+            code,
+            name: updated.name,
+            deviceId: updated.deviceId,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            request: { ...updated, whatsappSendUrl },
+            activationCode: code,
+            whatsappSendUrl,
+          });
+          return;
+        }
+
+        if (pathname.startsWith("/api/admin/activations/") && pathname.endsWith("/activate-direct") && method === "POST") {
+          const rawId = decodeURIComponent(pathname.slice("/api/admin/activations/".length, -"/activate-direct".length));
+          const deviceId = sanitizeDeviceId(rawId);
+          const existing = deviceId ? await getActivationRequest(deviceId) : null;
+          if (!existing) {
+            sendJson(res, 404, { error: "طلب التفعيل غير موجود" });
+            return;
+          }
+          const nowIso = new Date(now()).toISOString();
+          const updated: ActivationRequestRecord = {
+            ...existing,
+            status: "activated",
+            approvedAt: existing.approvedAt || nowIso,
+            activatedAt: nowIso,
+            updatedAt: nowIso,
+          };
+          await saveActivationRequest(updated);
+          sendJson(res, 200, { ok: true, request: updated });
+          return;
+        }
+
+        if (pathname.startsWith("/api/admin/activations/") && pathname.endsWith("/block") && method === "POST") {
+          const rawId = decodeURIComponent(pathname.slice("/api/admin/activations/".length, -"/block".length));
+          const deviceId = sanitizeDeviceId(rawId);
+          const existing = deviceId ? await getActivationRequest(deviceId) : null;
+          if (!existing) {
+            sendJson(res, 404, { error: "طلب التفعيل غير موجود" });
+            return;
+          }
+          const nowIso = new Date(now()).toISOString();
+          const updated: ActivationRequestRecord = {
+            ...existing,
+            status: "blocked",
+            activationCode: undefined,
+            updatedAt: nowIso,
+          };
+          await saveActivationRequest(updated);
+          sendJson(res, 200, { ok: true, request: updated });
+          return;
+        }
+
+        if (pathname.startsWith("/api/admin/activations/") && method === "DELETE") {
+          const rawId = decodeURIComponent(pathname.slice("/api/admin/activations/".length));
+          const deviceId = sanitizeDeviceId(rawId);
+          if (!deviceId) {
+            sendJson(res, 400, { error: "رقم الجهاز غير صالح" });
+            return;
+          }
+          await store.delete(`activationRequests/${deviceId}`);
+          sendJson(res, 200, { ok: true });
           return;
         }
 

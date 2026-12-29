@@ -1,9 +1,15 @@
 import {
+  DEFAULT_ACTIVATION_GATE_CONFIG,
+  normalizeActivationGateConfig,
+  type ActivationGateConfig,
+} from "./activation-gate";
+import {
   DEFAULT_VIDEO_DOWNLOAD_POLICY,
   normalizeVideoDownloadPolicy,
   type VideoDownloadPolicy,
 } from "./video-policy";
 
+export * from "./activation-gate";
 export * from "./video-policy";
 
 export type SupportedPlatformKey = "YouTube" | "TikTok" | "Instagram" | "Facebook" | "X";
@@ -113,6 +119,7 @@ export type AppControlConfig = {
   maintenanceMessage: string;
   enabledPlatforms: Record<SupportedPlatformKey, boolean>;
   videoPolicy: VideoDownloadPolicy;
+  activationGate: ActivationGateConfig;
   ads: AdBannerItem[];
   customItems: CustomShortcutItem[];
   updatedAt: string;
@@ -170,6 +177,7 @@ export const DEFAULT_APP_CONTROL_CONFIG: AppControlConfig = {
     X: true,
   },
   videoPolicy: DEFAULT_VIDEO_DOWNLOAD_POLICY,
+  activationGate: DEFAULT_ACTIVATION_GATE_CONFIG,
   ads: [
     {
       id: "ad-default-promo",
@@ -515,6 +523,7 @@ export function normalizeAppControlConfig(raw: unknown): AppControlConfig {
       X: rawPlatforms.X !== false,
     },
     videoPolicy: normalizeVideoDownloadPolicy(raw.videoPolicy),
+    activationGate: normalizeActivationGateConfig(raw.activationGate),
     ads,
     customItems,
     updatedAt: rawUpdatedAt || new Date().toISOString(),

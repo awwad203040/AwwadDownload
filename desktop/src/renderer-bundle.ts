@@ -1,4 +1,6 @@
 import {
+  activationStatusLabel,
+  buildUserToAdminWhatsAppUrl,
   cleanWhatsAppDisplayPhone,
   DEFAULT_ADVERTISER_WHATSAPP,
   DEFAULT_APP_CONTROL_CONFIG,
@@ -11,12 +13,15 @@ import {
   parseKeywordsInput,
   parsePhrasesInput,
   remainingAdTimeLabel,
+  shortDeviceCode,
   VIDEO_CATEGORY_CATALOG,
+  type ActivationRequestRecord,
   type AdBannerItem,
   type AdminDashboardStats,
   type AppControlConfig,
   type BroadcastMessage,
   type DeviceConversation,
+  type PublicActivationState,
   type VideoCategoryKey,
   type VideoDownloadPolicy,
 } from "../../shared/app-control";
@@ -597,12 +602,166 @@ function updateAdminUiVisibility() {
     : "الدخول مخصص لمسؤول التطبيق فقط باستخدام البريد الإلكتروني وكلمة المرور من السيرفر.";
 }
 
+type AdminActivationRow = ActivationRequestRecord & { whatsappSendUrl?: string };
+let pcActivationState: PublicActivationState | null = null;
+
+async function syncPcActivationStatus() {
+  if (!bootstrapData?.deviceId) return;
+  try {
+    const res = await fetch(
+      `${bootstrapData.apiBaseUrl}/api/activation/status?deviceId=${encodeURIComponent(bootstrapData.deviceId)}&_t=${Date.now()}`,
+      { cache: "no-store" },
+    );
+    if (res.ok) {
+      const data = (await res.json()) as {
+        enabled?: boolean;
+        adminWhatsapp?: string;
+        message?: string;
+        state?: PublicActivationState;
+      };
+      if (data.state) pcActivationState = data.state;
+      publicConfig.activationGate = {
+        enabled: data.enabled === true,
+        adminWhatsapp: data.adminWhatsapp || publicConfig.activationGate.adminWhatsapp,
+        message: data.message || publicConfig.activationGate.message,
+      };
+    }
+  } catch {
+    // Keep last state
+  }
+  renderPcActivationGate();
+}
+
+function renderPcActivationGate() {
+  const slot = el("pcActivationGateSlot");
+  const gate = publicConfig.activationGate;
+  if (!gate?.enabled || pcActivationState?.activated) {
+    slot.style.display = "none";
+    return;
+  }
+  slot.style.display = "flex";
+  el("pcActMessage").textContent =
+    pcActivationState?.status === "blocked"
+      ? "تم إيقاف هذا الجهاز من التحميل بواسطة الإدارة."
+      : gate.message;
+  const pendingWrap = el("pcActPendingWrap");
+  const status = pcActivationState?.status || "none";
+  pendingWrap.style.display = status === "pending" || status === "approved" ? "flex" : "none";
+  if (pcActivationState?.phone && !el<HTMLInputElement>("pcActPhoneInput").value) {
+    el<HTMLInputElement>("pcActPhoneInput").value = pcActivationState.phone;
+  }
+  if (pcActivationState?.name && !el<HTMLInputElement>("pcActNameInput").value) {
+    el<HTMLInputElement>("pcActNameInput").value = pcActivationState.name;
+  }
+  if (status === "approved") {
+    el("pcActFeedback").textContent = "تمت موافقة الإدارة! أدخل كود التفعيل المرسل لك على واتساب.";
+  } else if (status === "pending") {
+    el("pcActFeedback").textContent = "طلبك مسجّل وبانتظار موافقة المسؤول عبر واتساب.";
+  }
+}
+
+function renderAdminActivations(list: AdminActivationRow[]) {
+  const gate = adminConfig?.activationGate || publicConfig.activationGate;
+  el<HTMLInputElement>("pcAgEnabled").checked = gate.enabled === true;
+  el<HTMLInputElement>("pcAgWa").value = gate.adminWhatsapp || DEFAULT_ADVERTISER_WHATSAPP;
+  el<HTMLInputElement>("pcAgMsg").value = gate.message || "";
+
+  const box = el("pcAdminActivationsList");
+  if (!list.length) {
+    box.innerHTML = `<p class="muted">لا توجد طلبات تفعيل مسجّلة حتى الآن.</p>`;
+    return;
+  }
+  box.innerHTML = list
+    .map((item) => {
+      const cls =
+        item.status === "activated"
+          ? "ok"
+          : item.status === "blocked"
+            ? "danger"
+            : item.status === "pending"
+              ? "warn"
+              : "";
+      return `
+        <div class="list-item">
+          <div class="row-between">
+            <strong dir="ltr">${esc(item.phone)}</strong>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              ${item.name ? `<span class="pill">${esc(item.name)}</span>` : ""}
+              <span class="pill">${esc(shortDeviceCode(item.deviceId))}</span>
+              <span class="pill">${item.platform === "windows" ? "كمبيوتر" : "أندرويد"}</span>
+              ${item.activationCode ? `<span class="pill" style="background:#152f35;color:#fff">كود: ${esc(item.activationCode)}</span>` : ""}
+              <span class="pill ${cls}">${esc(activationStatusLabel(item.status))}</span>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn btn-approve" data-act-approve="${esc(item.deviceId)}">${item.status === "approved" ? "تجديد الكود" : "موافقة وتوليد كود"}</button>
+            ${item.whatsappSendUrl ? `<button class="btn" style="background:#16a34a;color:#fff" data-act-wa="${esc(item.whatsappSendUrl)}">إرسال الكود واتساب</button>` : ""}
+            ${item.status !== "activated" ? `<button class="btn btn-secondary" data-act-direct="${esc(item.deviceId)}">تفعيل مباشر</button>` : ""}
+            ${item.status !== "blocked" ? `<button class="btn btn-danger" data-act-block="${esc(item.deviceId)}">إيقاف</button>` : ""}
+            <button class="btn btn-secondary" data-act-del="${esc(item.deviceId)}">حذف</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  box.querySelectorAll<HTMLButtonElement>("[data-act-approve]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const id = b.dataset.actApprove || "";
+      const r = await adminFetch(`/api/admin/activations/${encodeURIComponent(id)}/approve`, { method: "POST" });
+      if (r?.ok) {
+        const d = (await r.json()) as { activationCode?: string; whatsappSendUrl?: string };
+        setAdminFeedback(`تمت الموافقة وتوليد الكود: ${d.activationCode || ""} ✓`);
+        if (d.whatsappSendUrl) void window.awwadPC.openExternal(d.whatsappSendUrl);
+        await refreshAdminDashboard();
+      }
+    }),
+  );
+  box.querySelectorAll<HTMLButtonElement>("[data-act-wa]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const url = b.dataset.actWa || "";
+      if (url) void window.awwadPC.openExternal(url);
+    }),
+  );
+  box.querySelectorAll<HTMLButtonElement>("[data-act-direct]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const id = b.dataset.actDirect || "";
+      const r = await adminFetch(`/api/admin/activations/${encodeURIComponent(id)}/activate-direct`, { method: "POST" });
+      if (r?.ok) {
+        setAdminFeedback("تم تفعيل الجهاز مباشرةً ✓");
+        await refreshAdminDashboard();
+      }
+    }),
+  );
+  box.querySelectorAll<HTMLButtonElement>("[data-act-block]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const id = b.dataset.actBlock || "";
+      const r = await adminFetch(`/api/admin/activations/${encodeURIComponent(id)}/block`, { method: "POST" });
+      if (r?.ok) {
+        setAdminFeedback("تم إيقاف صلاحية التحميل للجهاز ✓");
+        await refreshAdminDashboard();
+      }
+    }),
+  );
+  box.querySelectorAll<HTMLButtonElement>("[data-act-del]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const id = b.dataset.actDel || "";
+      const r = await adminFetch(`/api/admin/activations/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (r?.ok) {
+        setAdminFeedback("تم حذف طلب التفعيل ✓");
+        await refreshAdminDashboard();
+      }
+    }),
+  );
+}
+
 async function refreshAdminDashboard() {
   if (!adminSession?.token) return;
-  const [statsRes, stateRes, convRes] = await Promise.all([
+  const [statsRes, stateRes, convRes, actRes] = await Promise.all([
     adminFetch(`/api/admin/stats?_t=${Date.now()}`),
     adminFetch(`/api/admin/state?_t=${Date.now()}`),
     adminFetch(`/api/admin/messages?_t=${Date.now()}`),
+    adminFetch(`/api/admin/activations?_t=${Date.now()}`),
   ]);
   if (!statsRes || !stateRes || !convRes) return;
 
@@ -629,6 +788,11 @@ async function refreshAdminDashboard() {
   if (convRes.ok) {
     const data = (await convRes.json()) as { conversations?: DeviceConversation[] };
     renderAdminConversations(Array.isArray(data.conversations) ? data.conversations : []);
+  }
+
+  if (actRes?.ok) {
+    const data = (await actRes.json()) as { requests?: AdminActivationRow[] };
+    renderAdminActivations(Array.isArray(data.requests) ? data.requests : []);
   }
 }
 
@@ -1223,10 +1387,89 @@ async function bootstrap() {
     updateAdminUiVisibility();
   }
 
-  await Promise.all([fetchPublicConfigAndSync(), refreshCommunity(false)]);
+  el("pcActRefreshBtn").addEventListener("click", () => void syncPcActivationStatus());
+  el("pcActRequestBtn").addEventListener("click", async () => {
+    const phone = el<HTMLInputElement>("pcActPhoneInput").value.trim();
+    const name = el<HTMLInputElement>("pcActNameInput").value.trim();
+    if (!phone) {
+      el("pcActFeedback").textContent = "أدخل رقم هاتفك أولًا.";
+      return;
+    }
+    const r = await fetch(`${bootstrapData.apiBaseUrl}/api/activation/request`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceId: bootstrapData.deviceId, phone, name, platform: "windows" }),
+    });
+    const d = (await r.json().catch(() => ({}))) as { ok?: boolean; state?: PublicActivationState; error?: string };
+    if (d.state) pcActivationState = d.state;
+    el("pcActFeedback").textContent = r.ok
+      ? "تم تسجيل رقمك! اضغط زر واتساب للتواصل مع المسؤول والحصول على كود التفعيل."
+      : d.error || "تعذّر تسجيل الرقم.";
+    renderPcActivationGate();
+  });
+  el("pcActWaBtn").addEventListener("click", () => {
+    const phone = pcActivationState?.phone || el<HTMLInputElement>("pcActPhoneInput").value.trim();
+    const name = pcActivationState?.name || el<HTMLInputElement>("pcActNameInput").value.trim();
+    const url =
+      pcActivationState?.whatsappContactUrl ||
+      buildUserToAdminWhatsAppUrl({
+        adminWhatsapp: publicConfig.activationGate.adminWhatsapp,
+        phone,
+        name,
+        deviceId: bootstrapData.deviceId,
+        platform: "windows",
+      });
+    if (url) void window.awwadPC.openExternal(url);
+  });
+  el("pcActVerifyBtn").addEventListener("click", async () => {
+    const code = el<HTMLInputElement>("pcActCodeInput").value.trim();
+    if (!code) {
+      el("pcActFeedback").textContent = "أدخل كود التفعيل المرسل إليك على واتساب.";
+      return;
+    }
+    const r = await fetch(`${bootstrapData.apiBaseUrl}/api/activation/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceId: bootstrapData.deviceId, code }),
+    });
+    const d = (await r.json().catch(() => ({}))) as {
+      ok?: boolean;
+      activated?: boolean;
+      state?: PublicActivationState;
+      error?: string;
+    };
+    if (d.state) pcActivationState = d.state;
+    if (r.ok && d.activated) {
+      el<HTMLInputElement>("pcActCodeInput").value = "";
+      el("downloadErrorSlot").style.display = "none";
+    } else {
+      el("pcActFeedback").textContent = d.error || "كود التفعيل غير صحيح.";
+    }
+    renderPcActivationGate();
+  });
+
+  el("savePcAgBtn").addEventListener("click", async () => {
+    const r = await adminFetch("/api/admin/activation-gate", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        enabled: el<HTMLInputElement>("pcAgEnabled").checked,
+        adminWhatsapp: el<HTMLInputElement>("pcAgWa").value.trim(),
+        message: el<HTMLInputElement>("pcAgMsg").value.trim(),
+      }),
+    });
+    if (r?.ok) {
+      setAdminFeedback("تم حفظ إعدادات التفعيل عبر واتساب مع الحفاظ على كل الإعدادات ✓");
+      await Promise.all([fetchPublicConfigAndSync(), syncPcActivationStatus(), refreshAdminDashboard()]);
+    }
+  });
+  el("pcAgEnabled").addEventListener("change", () => el("savePcAgBtn").click());
+
+  await Promise.all([fetchPublicConfigAndSync(), syncPcActivationStatus(), refreshCommunity(false)]);
   startAdAutoSlide();
   setInterval(() => {
     void fetchPublicConfigAndSync();
+    void syncPcActivationStatus();
     void refreshCommunity(false);
   }, 30_000);
 }

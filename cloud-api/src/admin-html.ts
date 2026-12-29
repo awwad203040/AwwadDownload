@@ -60,6 +60,7 @@ export const ADMIN_WEB_HTML = `<!doctype html>
   <div id="panel" style="display:none">
     <div class="tabs">
       <button class="tab active" data-tab="ads" onclick="switchTab('ads')">الإعلانات والبنرات</button>
+      <button class="tab" data-tab="activations" onclick="switchTab('activations');loadActivations()">التفعيلات (واتساب)</button>
       <button class="tab" data-tab="blocklist" onclick="switchTab('blocklist')">قائمة المنع والمسموحات</button>
       <button class="tab" data-tab="items" onclick="switchTab('items')">الأزرار المخصصة</button>
       <button class="tab" data-tab="app" onclick="switchTab('app')">إعدادات التطبيق</button>
@@ -141,6 +142,30 @@ export const ADMIN_WEB_HTML = `<!doctype html>
       <div class="card">
         <h2>الإعلانات المنشورة حاليًا (<span id="adsCount">0</span>)</h2>
         <div id="adsList"></div>
+      </div>
+    </div>
+
+    <div id="tab-activations" class="tab-pane" style="display:none">
+      <div class="card">
+        <div class="header">
+          <div>
+            <h2>تفعيل التحميل برقم الهاتف والواتساب</h2>
+            <div class="sub">عند تفعيل الميزة، لا يمكن لأي مستخدم التحميل إلا بعد تسجيل رقم هاتفه والتواصل معك على واتساب وإدخال كود التفعيل الذي ترسله له بعد موافقتك.</div>
+          </div>
+          <label class="check"><input type="checkbox" id="agEnabled" onchange="saveActivationGate()" /> تفعيل الميزة</label>
+        </div>
+        <label>رقم واتساب المسؤول</label>
+        <input id="agWa" dir="ltr" placeholder="00201005352684" />
+        <label>الرسالة التي تظهر للمستخدم غير المفعّل</label>
+        <textarea id="agMsg" rows="2"></textarea>
+        <div style="margin-top:10px" class="row">
+          <button onclick="saveActivationGate()">حفظ إعدادات التفعيل</button>
+          <button type="button" class="secondary" onclick="loadActivations()">تحديث القائمة</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>طلبات التفعيل والأجهزة</h2>
+        <div id="activationsList"></div>
       </div>
     </div>
 
@@ -573,6 +598,67 @@ async function updatePin() {
   token = data.token;
   document.getElementById("curPin").value = ""; document.getElementById("newPin").value = "";
   toast("تم تغيير رمز المسؤول بنجاح ✓");
+}
+async function saveActivationGate() {
+  const r = await fetch("/api/admin/activation-gate", {
+    method: "PUT",
+    headers: {"Content-Type":"application/json", "Authorization": "Bearer " + token},
+    body: JSON.stringify({
+      enabled: document.getElementById("agEnabled").checked,
+      adminWhatsapp: document.getElementById("agWa").value.trim(),
+      message: document.getElementById("agMsg").value.trim()
+    })
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || !data.ok) return toast(data.error || "تعذر حفظ إعدادات التفعيل", true);
+  state = data.config;
+  toast("تم حفظ إعدادات التفعيل عبر واتساب ✓");
+}
+async function loadActivations() {
+  const r = await fetch("/api/admin/activations?_t=" + Date.now(), {
+    headers: { "Authorization": "Bearer " + token }
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || !data.ok) return;
+  document.getElementById("agEnabled").checked = !!data.gate?.enabled;
+  document.getElementById("agWa").value = data.gate?.adminWhatsapp || "00201005352684";
+  document.getElementById("agMsg").value = data.gate?.message || "";
+  const list = data.requests || [];
+  const labels = { pending:"بانتظار الموافقة", approved:"تمت الموافقة (بانتظار الكود)", activated:"مفعّل", blocked:"موقوف" };
+  document.getElementById("activationsList").innerHTML = list.length ? list.map(it =>
+    '<div class="ad-item">' +
+    '<div class="row" style="justify-content:space-between"><strong dir="ltr">' + esc(it.phone) + '</strong>' +
+    '<span class="badge">' + esc(labels[it.status] || it.status) + (it.activationCode ? ' · كود: ' + esc(it.activationCode) : '') + '</span></div>' +
+    '<div class="sub">' + (it.name ? esc(it.name) + ' · ' : '') + 'جهاز: ' + esc(String(it.deviceId||"").slice(-6).toUpperCase()) + ' · ' + (it.platform === "windows" ? "كمبيوتر" : "أندرويد") + '</div>' +
+    '<div class="row" style="margin-top:8px">' +
+    '<button onclick="actApprove(\'' + esc(it.deviceId) + '\')">' + (it.status === "approved" ? "تجديد الكود" : "موافقة وتوليد كود") + '</button>' +
+    (it.whatsappSendUrl ? '<a class="btn" style="background:#16a34a" target="_blank" href="' + esc(it.whatsappSendUrl) + '">إرسال الكود واتساب</a>' : '') +
+    (it.status !== "activated" ? '<button class="secondary" onclick="actDirect(\'' + esc(it.deviceId) + '\')">تفعيل مباشر</button>' : '') +
+    (it.status !== "blocked" ? '<button class="danger" onclick="actBlock(\'' + esc(it.deviceId) + '\')">إيقاف</button>' : '') +
+    '<button class="secondary" onclick="actDelete(\'' + esc(it.deviceId) + '\')">حذف</button>' +
+    '</div></div>'
+  ).join("") : '<p class="sub">لا توجد طلبات تفعيل حتى الآن.</p>';
+}
+async function actApprove(id) {
+  const r = await fetch("/api/admin/activations/" + encodeURIComponent(id) + "/approve", { method: "POST", headers: { "Authorization": "Bearer " + token } });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) return toast(d.error || "تعذر الموافقة", true);
+  toast("تم توليد الكود: " + d.activationCode + " ✓");
+  if (d.whatsappSendUrl) window.open(d.whatsappSendUrl, "_blank");
+  await loadActivations();
+}
+async function actDirect(id) {
+  const r = await fetch("/api/admin/activations/" + encodeURIComponent(id) + "/activate-direct", { method: "POST", headers: { "Authorization": "Bearer " + token } });
+  if (r.ok) { toast("تم التفعيل المباشر ✓"); await loadActivations(); }
+}
+async function actBlock(id) {
+  const r = await fetch("/api/admin/activations/" + encodeURIComponent(id) + "/block", { method: "POST", headers: { "Authorization": "Bearer " + token } });
+  if (r.ok) { toast("تم إيقاف الجهاز ✓"); await loadActivations(); }
+}
+async function actDelete(id) {
+  if (!confirm("حذف طلب التفعيل؟")) return;
+  const r = await fetch("/api/admin/activations/" + encodeURIComponent(id), { method: "DELETE", headers: { "Authorization": "Bearer " + token } });
+  if (r.ok) { toast("تم الحذف ✓"); await loadActivations(); }
 }
 </script>
 </body>

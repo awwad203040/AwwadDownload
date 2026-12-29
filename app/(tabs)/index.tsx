@@ -12,18 +12,22 @@ import { useShareIntentContext } from "expo-share-intent";
 import * as Updates from "expo-updates";
 import { AdBanner } from "@/components/ad-banner";
 import { ScreenContainer } from "@/components/screen-container";
+import { ActivationGateCard } from "@/components/activation-gate-card";
 import {
   fetchBroadcasts,
+  fetchDeviceActivationStatus,
   fetchDeviceConversation,
   fetchRemoteAppControlConfig,
   getCachedAppControlConfig,
   LIVE_CONTROL_API_BASE_URL,
   loadAppControlConfig,
+  loadCachedActivationState,
   subscribeAppControlConfig,
   trackAdClick,
 } from "@/lib/app-control";
 import { currentBundleLabel, stageAvailableUpdateSilently } from "@/lib/app-update";
 import {
+  getOrCreateDeviceId,
   notifyForNewAdminReplies,
   notifyForNewBroadcasts,
   registerAnonymousDevice,
@@ -54,7 +58,12 @@ import {
   type QualityId,
 } from "@/lib/video-downloader";
 import type { ConnectedPlatformsMap, SocialAuthPlatform } from "@/modules/ytdlp-downloader";
-import type { AppControlConfig, BroadcastMessage, SupportedPlatformKey } from "@/shared/app-control";
+import type {
+  AppControlConfig,
+  BroadcastMessage,
+  PublicActivationState,
+  SupportedPlatformKey,
+} from "@/shared/app-control";
 import {
   BLOCKED_CONTENT_BUTTON_LABEL,
   BLOCKED_CONTENT_CARD_TITLE,
@@ -138,6 +147,8 @@ export default function HomeScreen() {
   const [otaReady, setOtaReady] = useState(false);
   const [blockedContent, setBlockedContent] = useState(false);
   const [policyBlockedReason, setPolicyBlockedReason] = useState("");
+  const [deviceId, setDeviceId] = useState("");
+  const [activationState, setActivationState] = useState<PublicActivationState | null>(null);
 
   const lastHandledExternalUrl = useRef("");
   const operationLock = useRef(false);
@@ -146,6 +157,28 @@ export default function HomeScreen() {
 
   const detectedPlatform = useMemo(() => classifyVideoUrl(url.trim()), [url]);
   const nativeAvailable = isOnDeviceDownloaderAvailable();
+
+  const refreshActivationStatus = useCallback(async (explicitDevId?: string) => {
+    const devId = explicitDevId || deviceId || (await getOrCreateDeviceId());
+    if (devId && !deviceId) setDeviceId(devId);
+    const res = await fetchDeviceActivationStatus(devId);
+    if (res.state) setActivationState(res.state);
+    return res;
+  }, [deviceId]);
+
+  const ensureDownloadActivated = useCallback(async (): Promise<boolean> => {
+    if (!controlConfig.activationGate?.enabled) return true;
+    const res = await refreshActivationStatus();
+    if (!res.enabled) return true;
+    if (res.state?.activated) return true;
+    setErrorText(
+      res.state?.status === "blocked"
+        ? "تم إيقاف هذا الجهاز من التحميل بواسطة الإدارة."
+        : res.message || "يجب تسجيل رقم هاتفك والتفعيل عبر واتساب قبل التحميل.",
+    );
+    setStatusText("");
+    return false;
+  }, [controlConfig.activationGate?.enabled, refreshActivationStatus]);
 
   useEffect(() => {
     const unsub = subscribeAppControlConfig((cfg) => setControlConfig(cfg));
@@ -162,10 +195,15 @@ export default function HomeScreen() {
 
     const syncDeviceAndNotices = () => {
       void registerAnonymousDevice().then(async (devId) => {
-        const [bcs, conv] = await Promise.all([
+        setDeviceId(devId);
+        const cachedAct = await loadCachedActivationState(devId);
+        if (cachedAct) setActivationState(cachedAct);
+        const [bcs, conv, act] = await Promise.all([
           fetchBroadcasts(),
           fetchDeviceConversation(devId),
+          fetchDeviceActivationStatus(devId),
         ]);
+        if (act.state) setActivationState(act.state);
         if (bcs.length > 0) {
           setLatestBroadcast(bcs[0]);
           void notifyForNewBroadcasts(bcs);
@@ -264,6 +302,10 @@ export default function HomeScreen() {
     if (operationLock.current) return;
     if (!nativeAvailable) {
       setErrorText("التحميل المباشر من المنصات يعمل داخل تطبيق Android المثبت (APK).");
+      return;
+    }
+
+    if (!(await ensureDownloadActivated())) {
       return;
     }
 
@@ -366,7 +408,7 @@ export default function HomeScreen() {
       setBusy(false);
       setDownloading(false);
     }
-  }, [controlConfig.videoPolicy, nativeAvailable, saveToGallery]);
+  }, [controlConfig.videoPolicy, ensureDownloadActivated, nativeAvailable, saveToGallery]);
 
   const inspectUrl = useCallback(async (rawInput: string, autoStartIfEnabled = false, shareTitle = "") => {
     const extracted = extractUrlFromText(rawInput) || rawInput.trim();
@@ -614,6 +656,9 @@ export default function HomeScreen() {
 
   const handleDownloadDirectFile = useCallback(async () => {
     if (!directFile || operationLock.current) return;
+    if (!(await ensureDownloadActivated())) {
+      return;
+    }
     const directPolicy = evaluateVideoPolicy(
       {
         url: directFile.url,
@@ -689,7 +734,7 @@ export default function HomeScreen() {
       setBusy(false);
       setDownloading(false);
     }
-  }, [controlConfig.videoPolicy, directFile, saveToGallery]);
+  }, [controlConfig.videoPolicy, directFile, ensureDownloadActivated, saveToGallery]);
 
   const handleCancel = useCallback(() => {
     setStatusText("يجري إلغاء التحميل…");
@@ -701,6 +746,9 @@ export default function HomeScreen() {
 
   const handleImportLocal = useCallback(async () => {
     if (operationLock.current) return;
+    if (!(await ensureDownloadActivated())) {
+      return;
+    }
     operationLock.current = true;
     setBusy(true);
     setErrorText("");
@@ -768,7 +816,7 @@ export default function HomeScreen() {
       operationLock.current = false;
       setBusy(false);
     }
-  }, [controlConfig.videoPolicy, saveToGallery]);
+  }, [controlConfig.videoPolicy, ensureDownloadActivated, saveToGallery]);
 
   const handleUpdateEngine = useCallback(async () => {
     if (updatingEngine || busy) return;
@@ -1125,6 +1173,24 @@ export default function HomeScreen() {
                       </View>
                     )}
                   </View>
+                )}
+
+                {/* Activation Gate (shown only when admin enables it & device is not activated) */}
+                {controlConfig.activationGate?.enabled && !activationState?.activated && (
+                  <ActivationGateCard
+                    deviceId={deviceId}
+                    adminWhatsapp={controlConfig.activationGate.adminWhatsapp}
+                    message={controlConfig.activationGate.message}
+                    state={activationState}
+                    onStateChange={(next) => {
+                      setActivationState(next);
+                      if (next.activated) setErrorText("");
+                    }}
+                    onRefreshStatus={async () => {
+                      const res = await refreshActivationStatus();
+                      if (res.state?.activated) setErrorText("");
+                    }}
+                  />
                 )}
 
                 {/* Primary CTA Button */}

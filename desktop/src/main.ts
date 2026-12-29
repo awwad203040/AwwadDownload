@@ -619,6 +619,37 @@ ipcMain.handle(
     }
 
     const liveConfig = await getLiveControlConfig();
+    if (liveConfig.activationGate?.enabled) {
+      const settingsCheck = readLocalSettings();
+      try {
+        const actRes = await fetch(
+          `${API_BASE_URL}/api/activation/status?deviceId=${encodeURIComponent(settingsCheck.deviceId)}&_t=${Date.now()}`,
+          { signal: AbortSignal.timeout(8000), cache: "no-store" },
+        );
+        if (actRes.ok) {
+          const actData = (await actRes.json()) as {
+            enabled?: boolean;
+            message?: string;
+            state?: { activated?: boolean; status?: string };
+          };
+          if (actData.enabled && !actData.state?.activated) {
+            return {
+              ok: false,
+              activationRequired: true,
+              error:
+                actData.state?.status === "blocked"
+                  ? "تم إيقاف هذا الجهاز من التحميل بواسطة الإدارة."
+                  : actData.message || "يجب تسجيل رقم هاتفك والتفعيل عبر واتساب قبل التحميل.",
+            };
+          }
+        } else {
+          return { ok: false, activationRequired: true, error: "تعذّر التحقق من تفعيل الجهاز. تأكد من الاتصال بالإنترنت." };
+        }
+      } catch {
+        return { ok: false, activationRequired: true, error: "تعذّر التحقق من تفعيل الجهاز. تأكد من الاتصال بالإنترنت." };
+      }
+    }
+
     const isAudio = params.quality.startsWith("audio-");
     const dlPolicy = evaluateVideoPolicy(
       {
@@ -771,6 +802,37 @@ ipcMain.handle("video:importLocal", async () => {
   }
 
   const liveConfig = await getLiveControlConfig();
+  if (liveConfig.activationGate?.enabled) {
+    const settingsCheck = readLocalSettings();
+    try {
+      const actRes = await fetch(
+        `${API_BASE_URL}/api/activation/status?deviceId=${encodeURIComponent(settingsCheck.deviceId)}&_t=${Date.now()}`,
+        { signal: AbortSignal.timeout(8000), cache: "no-store" },
+      );
+      if (actRes.ok) {
+        const actData = (await actRes.json()) as {
+          enabled?: boolean;
+          message?: string;
+          state?: { activated?: boolean; status?: string };
+        };
+        if (actData.enabled && !actData.state?.activated) {
+          return {
+            ok: false,
+            activationRequired: true,
+            error:
+              actData.state?.status === "blocked"
+                ? "تم إيقاف هذا الجهاز من التحميل بواسطة الإدارة."
+                : actData.message || "يجب تسجيل رقم هاتفك والتفعيل عبر واتساب قبل الاستيراد أو التحميل.",
+          };
+        }
+      } else {
+        return { ok: false, activationRequired: true, error: "تعذّر التحقق من تفعيل الجهاز. تأكد من الاتصال بالإنترنت." };
+      }
+    } catch {
+      return { ok: false, activationRequired: true, error: "تعذّر التحقق من تفعيل الجهاز. تأكد من الاتصال بالإنترنت." };
+    }
+  }
+
   const importPolicy = evaluateVideoPolicy(
     { filename, url: sourcePath, requestedFormat: "video", stage: "full" },
     liveConfig.videoPolicy,
