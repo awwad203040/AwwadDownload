@@ -917,10 +917,11 @@ export default function AdminPanelScreen() {
       </View>
 
       {/* Admin Navigation Tabs */}
+      <View style={s.tabsWrap}>
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        style={{ flexGrow: 0 }}
+        style={s.tabsScroll}
         contentContainerStyle={s.tabsRow}
       >
         {[
@@ -939,14 +940,21 @@ export default function AdminPanelScreen() {
                 setTab(item.key as AdminTab);
                 void refreshAdminDashboard();
               }}
-              style={[s.tabBtn, { flex: 0, paddingHorizontal: 11 }, active && s.tabBtnActive]}
+              style={[s.tabBtn, active && s.tabBtnActive]}
             >
-              <MaterialCommunityIcons name={item.icon as never} size={14} color={active ? C.white : C.greenDark} />
-              <Text style={[s.tabText, active && s.tabTextActive]} numberOfLines={1}>{item.label}</Text>
+              <MaterialCommunityIcons name={item.icon as never} size={18} color={active ? C.white : C.greenDark} />
+              <Text
+                style={[s.tabText, active && s.tabTextActive]}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.3}
+              >
+                {item.label}
+              </Text>
             </Pressable>
           );
         })}
       </ScrollView>
+      </View>
 
       {!!statusMsg && (
         <View style={[s.statusPill, statusIsWarning && s.statusPillWarning]}>
@@ -1735,10 +1743,12 @@ const s = StyleSheet.create({
   statVal: { color: C.ink, fontSize: 15, fontWeight: "900" },
   statLbl: { color: C.muted, fontSize: 9, fontWeight: "700", textAlign: "center" },
 
-  tabsRow: { flexDirection: "row-reverse", gap: 5, paddingHorizontal: 12, paddingVertical: 8, backgroundColor: C.white, borderBottomWidth: 1, borderBottomColor: C.line },
-  tabBtn: { flex: 1, flexDirection: "row-reverse", alignItems: "center", justifyContent: "center", gap: 3, paddingVertical: 7, borderRadius: 10, backgroundColor: "#F2F7F4" },
-  tabBtnActive: { backgroundColor: C.green },
-  tabText: { color: C.greenDark, fontSize: 10, fontWeight: "800" },
+  tabsWrap: { flexShrink: 0, backgroundColor: C.white, borderBottomWidth: 1, borderBottomColor: C.line },
+  tabsScroll: { flexGrow: 0, flexShrink: 0 },
+  tabsRow: { flexDirection: "row-reverse", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 10 },
+  tabBtn: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "center", gap: 6, minHeight: 44, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 12, backgroundColor: "#EAF4EE", borderWidth: 1, borderColor: "#CFE5D8" },
+  tabBtnActive: { backgroundColor: C.green, borderColor: C.green },
+  tabText: { color: C.greenDark, fontSize: 13, lineHeight: 20, fontWeight: "800", includeFontPadding: false, textAlignVertical: "center" },
   tabTextActive: { color: C.white },
 
   statusPill: { flexDirection: "row-reverse", alignItems: "center", gap: 6, marginHorizontal: 12, marginTop: 8, backgroundColor: C.mint, borderRadius: 11, paddingHorizontal: 10, paddingVertical: 7 },
