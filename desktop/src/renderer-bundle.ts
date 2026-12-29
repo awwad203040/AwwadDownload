@@ -7,7 +7,9 @@ import {
   isVideoMediaUrl,
   normalizeAppControlConfig,
   normalizeWhatsAppDigits,
+  parseBlockedUrlsInput,
   parseKeywordsInput,
+  parsePhrasesInput,
   remainingAdTimeLabel,
   VIDEO_CATEGORY_CATALOG,
   type AdBannerItem,
@@ -633,11 +635,14 @@ async function refreshAdminDashboard() {
 function renderAdminVideoPolicy() {
   const vp = adminConfig?.videoPolicy || publicConfig.videoPolicy;
   el<HTMLInputElement>("pcVpEnabled").checked = vp.enabled !== false;
+  el<HTMLInputElement>("pcVpCustomEnabled").checked = vp.customRulesEnabled !== false;
   el<HTMLSelectElement>("pcVpMode").value = vp.mode === "allowlist" ? "allowlist" : "blocklist";
   el<HTMLInputElement>("pcVpMaxDur").value = String(vp.maxDurationMinutes || 0);
   el<HTMLInputElement>("pcVpAllowVideo").checked = vp.allowVideo !== false;
   el<HTMLInputElement>("pcVpAllowAudio").checked = vp.allowAudio !== false;
+  el<HTMLTextAreaElement>("pcVpBlockedUrls").value = (vp.blockedUrls || []).join("\n");
   el<HTMLTextAreaElement>("pcVpBlockedKw").value = (vp.blockedKeywords || []).join("، ");
+  el<HTMLTextAreaElement>("pcVpBlockedPhrases").value = (vp.blockedPhrases || []).join("\n");
   el<HTMLTextAreaElement>("pcVpAllowedKw").value = (vp.allowedKeywords || []).join("، ");
   el<HTMLInputElement>("pcVpBlockMsg").value = vp.customBlockMessage || "";
 
@@ -678,12 +683,15 @@ function collectAdminVideoPolicy(): VideoDownloadPolicy {
   const maxMin = Number.parseInt(el<HTMLInputElement>("pcVpMaxDur").value || "0", 10);
   return {
     enabled: el<HTMLInputElement>("pcVpEnabled").checked,
+    customRulesEnabled: el<HTMLInputElement>("pcVpCustomEnabled").checked,
     mode: el<HTMLSelectElement>("pcVpMode").value === "allowlist" ? "allowlist" : "blocklist",
     allowVideo: el<HTMLInputElement>("pcVpAllowVideo").checked,
     allowAudio: el<HTMLInputElement>("pcVpAllowAudio").checked,
     maxDurationMinutes: Number.isFinite(maxMin) && maxMin > 0 ? Math.min(1440, maxMin) : 0,
     categories,
+    blockedUrls: parseBlockedUrlsInput(el<HTMLTextAreaElement>("pcVpBlockedUrls").value),
     blockedKeywords: parseKeywordsInput(el<HTMLTextAreaElement>("pcVpBlockedKw").value),
+    blockedPhrases: parsePhrasesInput(el<HTMLTextAreaElement>("pcVpBlockedPhrases").value),
     allowedKeywords: parseKeywordsInput(el<HTMLTextAreaElement>("pcVpAllowedKw").value),
     customBlockMessage: el<HTMLInputElement>("pcVpBlockMsg").value.trim(),
   };

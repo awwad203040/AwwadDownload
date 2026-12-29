@@ -272,6 +272,7 @@ export default function HomeScreen() {
       {
         url: sourceUrl,
         resolvedUrl: video.resolvedUrl || sourceUrl,
+        uploaderUrl: video.uploaderUrl,
         title: video.title,
         uploader: video.uploader,
         duration: video.duration,
@@ -613,6 +614,23 @@ export default function HomeScreen() {
 
   const handleDownloadDirectFile = useCallback(async () => {
     if (!directFile || operationLock.current) return;
+    const directPolicy = evaluateVideoPolicy(
+      {
+        url: directFile.url,
+        title: directFile.title,
+        filename: directFile.title,
+        requestedFormat: "video",
+        stage: "full",
+      },
+      controlConfig.videoPolicy,
+    );
+    if (!directPolicy.allowed) {
+      setDirectFile(null);
+      setPolicyBlockedReason(directPolicy.reason || "تحميل هذا الفيديو غير مسموح به حاليًا.");
+      setErrorText(directPolicy.reason || "تحميل هذا الفيديو غير مسموح به حاليًا.");
+      setStatusText("");
+      return;
+    }
     operationLock.current = true;
     setBusy(true);
     setDownloading(true);
@@ -671,7 +689,7 @@ export default function HomeScreen() {
       setBusy(false);
       setDownloading(false);
     }
-  }, [directFile, saveToGallery]);
+  }, [controlConfig.videoPolicy, directFile, saveToGallery]);
 
   const handleCancel = useCallback(() => {
     setStatusText("يجري إلغاء التحميل…");
@@ -933,6 +951,7 @@ export default function HomeScreen() {
                 onChangeText={(value) => {
                   setUrl(value);
                   setBlockedContent(false);
+                  setPolicyBlockedReason("");
                   setErrorText("");
                   setInspected(null);
                   setDirectFile(null);
@@ -1058,7 +1077,7 @@ export default function HomeScreen() {
               <View style={s.blockedCard}>
                 <View style={s.blockedHeader}>
                   <MaterialCommunityIcons name="block-helper" size={20} color="#B45309" />
-                  <Text style={[s.blockedTitle, { color: "#92400E" }]}>هذا النوع من الفيديوهات غير مسموح</Text>
+                  <Text style={[s.blockedTitle, { color: "#92400E" }]}>هذا الفيديو أو الرابط غير مسموح بتحميله</Text>
                 </View>
                 <Text style={[s.blockedMessage, { color: "#78350F" }]}>{policyBlockedReason}</Text>
                 <Pressable disabled style={s.blockedDisabledBtn}>

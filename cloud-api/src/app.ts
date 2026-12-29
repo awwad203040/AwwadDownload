@@ -106,6 +106,7 @@ type FastInspectResult = {
   duration?: number | null;
   thumbnail?: string;
   uploader?: string;
+  uploaderUrl?: string;
   platform?: string;
   resolvedUrl: string;
   heights?: number[];
@@ -591,12 +592,18 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
       headers: { Accept: "application/json" },
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as { title?: string; author_name?: string; thumbnail_url?: string };
+    const data = (await res.json()) as {
+      title?: string;
+      author_name?: string;
+      author_url?: string;
+      thumbnail_url?: string;
+    };
     if (!data.title) return null;
     return {
       ok: true,
       title: data.title,
       uploader: data.author_name || "",
+      uploaderUrl: data.author_url || undefined,
       thumbnail: data.thumbnail_url || "",
       duration: null,
       platform: "YouTube",
@@ -631,6 +638,7 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
       duration: typeof d.duration === "number" && d.duration > 0 ? d.duration : null,
       thumbnail: d.cover || d.origin_cover || "",
       uploader: d.author?.nickname || d.author?.unique_id || "",
+      uploaderUrl: d.author?.unique_id ? `https://www.tiktok.com/@${d.author.unique_id}` : undefined,
       platform: "TikTok",
       resolvedUrl: url,
       heights: d.hdplay ? [1080, 720, 480] : [720, 480, 360],
@@ -663,12 +671,14 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
     if (!tweet) return null;
     const video = tweet.media?.videos?.[0] ?? tweet.media?.all?.[0];
     const height = typeof video?.height === "number" && video.height > 0 ? [video.height] : [];
+    const screenName = tweet.author?.screen_name || handle;
     return {
       ok: true,
       title: (tweet.text || "فيديو X").replace(/https?:\/\/t\.co\/\S+/g, "").trim() || "فيديو X",
       duration: typeof video?.duration === "number" && video.duration > 0 ? video.duration : null,
       thumbnail: video?.thumbnail_url || "",
       uploader: tweet.author?.name || tweet.author?.screen_name || "",
+      uploaderUrl: screenName ? `https://x.com/${screenName}` : undefined,
       platform: "X",
       resolvedUrl: url,
       heights: height,
@@ -1192,14 +1202,34 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
 
       if (pathname === "/api/inspect" && method === "GET") {
         const targetUrl = (reqUrl.searchParams.get("url") || "").trim();
+        const config = await getConfigState();
+        if (targetUrl && !checkContentSafety({ url: targetUrl }).blocked) {
+          const prePolicy = evaluateVideoPolicy({ url: targetUrl, stage: "url_only" }, config.videoPolicy);
+          if (!prePolicy.allowed) {
+            sendJson(res, 200, {
+              ok: false,
+              policyBlocked: true,
+              policyReason: prePolicy.reason,
+              policyType: prePolicy.policyType,
+              matchedCategory: prePolicy.matchedCategory,
+              matchedCategoryLabel: prePolicy.matchedCategoryLabel,
+              matchedKeyword: prePolicy.matchedKeyword,
+              matchedPhrase: prePolicy.matchedPhrase,
+              matchedUrl: prePolicy.matchedUrl,
+              platform: classifyPlatformName(targetUrl),
+              resolvedUrl: targetUrl,
+            });
+            return;
+          }
+        }
         const result = await fastInspectSocialUrl(targetUrl);
         if (!result.blocked) {
-          const config = await getConfigState();
-          const hasMetadata = Boolean(result.title || result.description || result.uploader);
+          const hasMetadata = Boolean(result.title || result.description || result.uploader || result.uploaderUrl);
           const policyCheck = evaluateVideoPolicy(
             {
               url: targetUrl,
               resolvedUrl: result.resolvedUrl || targetUrl,
+              uploaderUrl: result.uploaderUrl,
               title: result.title,
               description: result.description,
               uploader: result.uploader,
@@ -1216,6 +1246,9 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
               policyType: policyCheck.policyType,
               matchedCategory: policyCheck.matchedCategory,
               matchedCategoryLabel: policyCheck.matchedCategoryLabel,
+              matchedKeyword: policyCheck.matchedKeyword,
+              matchedPhrase: policyCheck.matchedPhrase,
+              matchedUrl: policyCheck.matchedUrl,
               platform: result.platform,
               resolvedUrl: result.resolvedUrl || targetUrl,
             });
@@ -1512,7 +1545,27 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
 
         if (pathname === "/api/admin/state" && method === "PUT") {
           const body = await readJsonBody(req);
-          const saved = await saveConfigState(normalizeAppControlConfig(body));
+          const existing = await getConfigState();
+          const bodyRec = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+          const bodyVp =
+            typeof bodyRec.videoPolicy === "object" && bodyRec.videoPolicy !== null && !Array.isArray(bodyRec.videoPolicy)
+              ? (bodyRec.videoPolicy as Record<string, unknown>)
+              : {};
+          const merged = normalizeAppControlConfig({
+            ...existing,
+            ...bodyRec,
+            videoPolicy: {
+              ...existing.videoPolicy,
+              ...bodyVp,
+              categories: {
+                ...existing.videoPolicy.categories,
+                ...(typeof bodyVp.categories === "object" && bodyVp.categories !== null && !Array.isArray(bodyVp.categories)
+                  ? (bodyVp.categories as Record<string, unknown>)
+                  : {}),
+              },
+            },
+          });
+          const saved = await saveConfigState(merged);
           sendJson(res, 200, saved);
           return;
         }
@@ -1520,7 +1573,17 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
         if (pathname === "/api/admin/video-policy" && method === "PUT") {
           const body = await readJsonBody(req);
           const config = await getConfigState();
-          const nextPolicy = normalizeVideoDownloadPolicy(body);
+          const bodyRec = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+          const nextPolicy = normalizeVideoDownloadPolicy({
+            ...config.videoPolicy,
+            ...bodyRec,
+            categories: {
+              ...config.videoPolicy.categories,
+              ...(typeof bodyRec.categories === "object" && bodyRec.categories !== null && !Array.isArray(bodyRec.categories)
+                ? (bodyRec.categories as Record<string, unknown>)
+                : {}),
+            },
+          });
           const saved = await saveConfigState({
             ...config,
             videoPolicy: nextPolicy,

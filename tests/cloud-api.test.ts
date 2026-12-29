@@ -504,5 +504,37 @@ describe("cloud-api unified security, ads approval, inbox, broadcasts, devices, 
     const quranData = (await quranInspect.json()) as { ok: boolean; title?: string };
     expect(quranData.ok).toBe(true);
     expect(quranData.title).toContain("سورة يس");
+
+    // Admin adds a specific blocked URL and phrase without resending categories -> existing categories stay preserved!
+    const partialSave = await fetch(`${baseUrl}/api/admin/video-policy`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        blockedUrls: ["https://youtu.be/quran456?si=abc"],
+        blockedPhrases: ["عبارة ممنوعة للاختبار"],
+      }),
+    });
+    expect(partialSave.status).toBe(200);
+    const partialJson = (await partialSave.json()) as {
+      ok: boolean;
+      videoPolicy: { categories: { music: boolean }; blockedUrls: string[]; blockedPhrases: string[] };
+    };
+    expect(partialJson.ok).toBe(true);
+    expect(partialJson.videoPolicy.categories.music).toBe(false);
+    expect(partialJson.videoPolicy.blockedUrls).toContain("https://youtu.be/quran456?si=abc");
+    expect(partialJson.videoPolicy.blockedPhrases).toContain("عبارة ممنوعة للاختبار");
+
+    // Now the specifically blocked URL is rejected immediately by /api/inspect
+    const blockedUrlInspect = await fetch(
+      `${baseUrl}/api/inspect?url=${encodeURIComponent("https://www.youtube.com/watch?v=quran456")}`,
+    );
+    const blockedUrlData = (await blockedUrlInspect.json()) as {
+      ok: boolean;
+      policyBlocked?: boolean;
+      policyType?: string;
+    };
+    expect(blockedUrlData.ok).toBe(false);
+    expect(blockedUrlData.policyBlocked).toBe(true);
+    expect(blockedUrlData.policyType).toBe("url_blocked");
   });
 });

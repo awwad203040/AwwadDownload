@@ -461,6 +461,7 @@ ipcMain.handle("video:inspect", async (_e, rawUrl: string) => {
         duration?: number | null;
         thumbnail?: string;
         uploader?: string;
+        uploaderUrl?: string;
         platform?: string;
         resolvedUrl?: string;
         heights?: number[];
@@ -491,11 +492,12 @@ ipcMain.handle("video:inspect", async (_e, rawUrl: string) => {
         {
           url,
           resolvedUrl: data.resolvedUrl,
+          uploaderUrl: data.uploaderUrl,
           title: data.title,
           description: data.description,
           uploader: data.uploader,
           duration: data.duration ?? null,
-          stage: data.title || data.description || data.uploader ? "full" : "url_only",
+          stage: data.title || data.description || data.uploader || data.uploaderUrl ? "full" : "url_only",
         },
         liveConfig.videoPolicy,
       );
@@ -541,6 +543,8 @@ ipcMain.handle("video:inspect", async (_e, rawUrl: string) => {
       title?: string;
       description?: string;
       uploader?: string;
+      uploader_url?: string;
+      channel_url?: string;
       thumbnail?: string;
       duration?: number;
       is_live?: boolean;
@@ -563,6 +567,7 @@ ipcMain.handle("video:inspect", async (_e, rawUrl: string) => {
       {
         url,
         resolvedUrl: info.webpage_url,
+        uploaderUrl: info.uploader_url || info.channel_url,
         title: info.title,
         description: info.description,
         uploader: info.uploader,

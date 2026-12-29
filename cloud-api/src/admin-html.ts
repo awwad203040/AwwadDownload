@@ -60,6 +60,7 @@ export const ADMIN_WEB_HTML = `<!doctype html>
   <div id="panel" style="display:none">
     <div class="tabs">
       <button class="tab active" data-tab="ads" onclick="switchTab('ads')">الإعلانات والبنرات</button>
+      <button class="tab" data-tab="blocklist" onclick="switchTab('blocklist')">قائمة المنع (روابط وكلمات وجمل)</button>
       <button class="tab" data-tab="items" onclick="switchTab('items')">الأزرار المخصصة</button>
       <button class="tab" data-tab="app" onclick="switchTab('app')">إعدادات التطبيق</button>
       <button class="tab" data-tab="security" onclick="switchTab('security')">الأمان</button>
@@ -143,6 +144,27 @@ export const ADMIN_WEB_HTML = `<!doctype html>
       </div>
     </div>
 
+    <div id="tab-blocklist" class="tab-pane" style="display:none">
+      <div class="card">
+        <div class="header">
+          <div>
+            <h2>قائمة المنع المخصصة (روابط · كلمات · جمل)</h2>
+            <div class="sub">أضف روابط فيديوهات أو قنوات أو مواقع، أو كلمات، أو جمل وعبارات لمنع تحميلها فورًا على الموبايل والكمبيوتر مع الحفاظ على جميع إعداداتك.</div>
+          </div>
+          <label class="check"><input type="checkbox" id="vpCustomEnabled" checked /> تفعيل قائمة المنع المخصصة</label>
+        </div>
+        <label style="margin-top:12px">١. روابط ممنوعة (رابط فيديو، قناة/حساب مثل youtube.com/@channel أو @account، أو موقع كامل — رابط في كل سطر)</label>
+        <textarea id="vpBlockedUrls" rows="3" dir="ltr" placeholder="https://youtu.be/...&#10;youtube.com/@channel&#10;@account"></textarea>
+        <label>٢. كلمات ممنوعة (مفصولة بفاصلة أو سطر جديد)</label>
+        <textarea id="vpBlockedKw" rows="2" placeholder="مثال: مهرجانات، مقالب، ريمكس"></textarea>
+        <label>٣. جمل وعبارات ممنوعة (جملة كاملة في كل سطر)</label>
+        <textarea id="vpBlockedPhrases" rows="3" placeholder="مثال: مشهد محذوف من الفيلم&#10;لا يصلح للصغار"></textarea>
+        <label>رسالة المنع التي تظهر للمستخدم</label>
+        <input id="vpBlockMsg" placeholder="تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا حسب إعدادات إدارة التطبيق." />
+        <div style="margin-top:12px"><button onclick="saveVideoPolicy()">حفظ وتفعيل قائمة المنع فورًا</button></div>
+      </div>
+    </div>
+
     <div id="tab-items" class="tab-pane" style="display:none">
       <div class="card">
         <h2>إضافة زر / رابط مخصص</h2>
@@ -223,13 +245,12 @@ export const ADMIN_WEB_HTML = `<!doctype html>
           <label class="check"><input type="checkbox" id="vpCat_shorts" /> مقاطع قصيرة (Shorts/Reels)</label>
           <label class="check"><input type="checkbox" id="vpCat_live" /> بث مباشر (Live)</label>
         </div>
-        <label>كلمات مفتاحية ممنوعة إضافية (مفصولة بفاصلة أو سطر جديد)</label>
-        <textarea id="vpBlockedKw" placeholder="مثال: مهرجانات، مقالب، ريمكس"></textarea>
         <label>كلمات مفتاحية مسموحة مخصصة (اختياري)</label>
         <textarea id="vpAllowedKw" placeholder="مثال: قرآن، شرح، محاضرة، درس"></textarea>
-        <label>رسالة المنع التي تظهر للمستخدم</label>
-        <input id="vpBlockMsg" placeholder="تحميل هذا النوع من الفيديوهات غير مسموح به حاليًا حسب إعدادات إدارة التطبيق." />
-        <div style="margin-top:12px"><button onclick="saveVideoPolicy()">حفظ سياسة أنواع الفيديوهات فورًا</button></div>
+        <div class="row" style="margin-top:12px">
+          <button onclick="saveVideoPolicy()">حفظ سياسة أنواع الفيديوهات فورًا</button>
+          <button type="button" class="secondary" onclick="switchTab('blocklist')">إدارة الروابط والكلمات والجمل الممنوعة</button>
+        </div>
       </div>
     </div>
 
@@ -346,6 +367,7 @@ function render() {
   });
   const vp = state.videoPolicy || {};
   document.getElementById("vpEnabled").checked = vp.enabled !== false;
+  document.getElementById("vpCustomEnabled").checked = vp.customRulesEnabled !== false;
   document.getElementById("vpAllowVideo").checked = vp.allowVideo !== false;
   document.getElementById("vpAllowAudio").checked = vp.allowAudio !== false;
   document.getElementById("vpMode").value = vp.mode === "allowlist" ? "allowlist" : "blocklist";
@@ -353,7 +375,9 @@ function render() {
   ["religious","educational","news","sports","comedy","gaming","music","movies","shorts","live"].forEach(k => {
     document.getElementById("vpCat_" + k).checked = vp.categories?.[k] !== false;
   });
+  document.getElementById("vpBlockedUrls").value = (vp.blockedUrls || []).join("\\n");
   document.getElementById("vpBlockedKw").value = (vp.blockedKeywords || []).join("، ");
+  document.getElementById("vpBlockedPhrases").value = (vp.blockedPhrases || []).join("\\n");
   document.getElementById("vpAllowedKw").value = (vp.allowedKeywords || []).join("، ");
   document.getElementById("vpBlockMsg").value = vp.customBlockMessage || "";
   const ads = state.ads || [];
@@ -431,12 +455,15 @@ function collectVideoPolicy() {
   });
   return {
     enabled: document.getElementById("vpEnabled").checked,
+    customRulesEnabled: document.getElementById("vpCustomEnabled").checked,
     mode: document.getElementById("vpMode").value === "allowlist" ? "allowlist" : "blocklist",
     allowVideo: document.getElementById("vpAllowVideo").checked,
     allowAudio: document.getElementById("vpAllowAudio").checked,
     maxDurationMinutes: Number.parseInt(document.getElementById("vpMaxDur").value || "0", 10) || 0,
     categories,
+    blockedUrls: document.getElementById("vpBlockedUrls").value,
     blockedKeywords: document.getElementById("vpBlockedKw").value,
+    blockedPhrases: document.getElementById("vpBlockedPhrases").value,
     allowedKeywords: document.getElementById("vpAllowedKw").value,
     customBlockMessage: document.getElementById("vpBlockMsg").value.trim(),
   };

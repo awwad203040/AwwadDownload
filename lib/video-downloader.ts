@@ -28,6 +28,7 @@ export type InspectedVideo = {
   duration: number | null;
   thumbnail: string;
   uploader: string;
+  uploaderUrl?: string;
   platform: VideoPlatform;
   resolvedUrl: string;
   qualities: QualityOption[];
@@ -168,12 +169,14 @@ async function fetchFastPreviewDirect(
     const data = await fetchJsonWithTimeout<{
       title?: string;
       author_name?: string;
+      author_url?: string;
       thumbnail_url?: string;
     }>(`https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`, 3200);
     if (!data?.title) return null;
     return {
       title: data.title,
       uploader: data.author_name || "",
+      uploaderUrl: data.author_url || undefined,
       thumbnail: data.thumbnail_url || "",
       platform: "YouTube",
       resolvedUrl: url,
@@ -200,6 +203,7 @@ async function fetchFastPreviewDirect(
       duration: typeof d.duration === "number" && d.duration > 0 ? d.duration : null,
       thumbnail: d.cover || d.origin_cover || "",
       uploader: d.author?.nickname || d.author?.unique_id || "",
+      uploaderUrl: d.author?.unique_id ? `https://www.tiktok.com/@${d.author.unique_id}` : undefined,
       platform: "TikTok",
       resolvedUrl: url,
       heights: d.hdplay ? [1080, 720, 480] : [720, 480, 360],
@@ -227,11 +231,13 @@ async function fetchFastPreviewDirect(
       const tweet = json?.tweet;
       if (!tweet) return null;
       const video = tweet.media?.videos?.[0] ?? tweet.media?.all?.[0];
+      const screenName = tweet.author?.screen_name || handle;
       return {
         title: (tweet.text || "فيديو X").replace(/https?:\/\/t\.co\/\S+/g, "").trim() || "فيديو X",
         duration: typeof video?.duration === "number" && video.duration > 0 ? video.duration : null,
         thumbnail: video?.thumbnail_url || "",
         uploader: tweet.author?.name || tweet.author?.screen_name || "",
+        uploaderUrl: screenName ? `https://x.com/${screenName}` : undefined,
         platform: "X",
         resolvedUrl: url,
         heights: typeof video?.height === "number" && video.height > 0 ? [video.height] : [],
@@ -260,6 +266,7 @@ async function fetchFastPreviewViaCloud(url: string): Promise<FastPreviewPayload
     duration?: number | null;
     thumbnail?: string;
     uploader?: string;
+    uploaderUrl?: string;
     platform?: string;
     resolvedUrl?: string;
     heights?: number[];
@@ -291,6 +298,7 @@ async function fetchFastPreviewViaCloud(url: string): Promise<FastPreviewPayload
     duration: typeof data.duration === "number" && data.duration > 0 ? data.duration : null,
     thumbnail: data.thumbnail || "",
     uploader: data.uploader || "",
+    uploaderUrl: data.uploaderUrl,
     resolvedUrl: data.resolvedUrl || url,
     heights: Array.isArray(data.heights) ? data.heights : [],
     possiblySensitive: data.possiblySensitive ?? null,
@@ -366,6 +374,7 @@ export async function inspectSocialVideoFast(
         {
           url,
           resolvedUrl: cached.video.resolvedUrl,
+          uploaderUrl: cached.video.uploaderUrl,
           title: cached.video.title,
           uploader: cached.video.uploader,
           duration: cached.video.duration,
@@ -422,11 +431,12 @@ export async function inspectSocialVideoFast(
       {
         url,
         resolvedUrl,
+        uploaderUrl: fast?.uploaderUrl,
         title: fast?.title,
         description: fast?.description,
         uploader: fast?.uploader,
         duration: typeof fast?.duration === "number" && fast.duration > 0 ? fast.duration : null,
-        stage: fast?.title || fast?.description || fast?.uploader ? "full" : "url_only",
+        stage: fast?.title || fast?.description || fast?.uploader || fast?.uploaderUrl ? "full" : "url_only",
       },
       videoPolicy,
     );
@@ -442,6 +452,7 @@ export async function inspectSocialVideoFast(
     duration: typeof fast?.duration === "number" && fast.duration > 0 ? fast.duration : null,
     thumbnail: fast?.thumbnail || "",
     uploader: fast?.uploader || "",
+    uploaderUrl: fast?.uploaderUrl,
     platform: resolvedPlatform,
     resolvedUrl,
     qualities: buildQualityOptions(Array.isArray(fast?.heights) ? fast.heights : []),

@@ -163,6 +163,168 @@ describe("admin video download policy engine", () => {
     expect(audioTooLong.policyType).toBe("duration_blocked");
   });
 
+  it("blocks specific video URLs across YouTube, Instagram, TikTok, and X variants", () => {
+    const policy = normalizeVideoDownloadPolicy({
+      ...DEFAULT_VIDEO_DOWNLOAD_POLICY,
+      blockedUrls: [
+        "https://youtu.be/AbCdEfGhIjK?si=share123",
+        "https://www.instagram.com/reel/C9xYz123Abc/?igsh=tokenA",
+        "https://twitter.com/someuser/status/1812345678901234567?s=46",
+      ],
+    });
+
+    // Blocks YouTube watch and shorts variants of the same video ID at url_only stage
+    const ytWatch = evaluateVideoPolicy(
+      { url: "https://www.youtube.com/watch?v=AbCdEfGhIjK&feature=shared", stage: "url_only" },
+      policy,
+    );
+    expect(ytWatch.allowed).toBe(false);
+    expect(ytWatch.policyType).toBe("url_blocked");
+
+    const ytShorts = evaluateVideoPolicy(
+      { url: "https://m.youtube.com/shorts/AbCdEfGhIjK", stage: "url_only" },
+      policy,
+    );
+    expect(ytShorts.allowed).toBe(false);
+    expect(ytShorts.policyType).toBe("url_blocked");
+
+    // Different YouTube video ID remains allowed
+    const ytOther = evaluateVideoPolicy(
+      { url: "https://www.youtube.com/watch?v=OtherVid999", title: "درس تعليمي", stage: "full" },
+      policy,
+    );
+    expect(ytOther.allowed).toBe(true);
+
+    // Blocks Instagram /reels/ variant with different igsh param
+    const igReel = evaluateVideoPolicy(
+      { url: "https://instagram.com/reels/C9xYz123Abc/?igsh=differentToken", stage: "url_only" },
+      policy,
+    );
+    expect(igReel.allowed).toBe(false);
+    expect(igReel.policyType).toBe("url_blocked");
+
+    // Blocks x.com status URL when twitter.com URL was added
+    const xPost = evaluateVideoPolicy(
+      { url: "https://x.com/i/status/1812345678901234567", stage: "url_only" },
+      policy,
+    );
+    expect(xPost.allowed).toBe(false);
+    expect(xPost.policyType).toBe("url_blocked");
+  });
+
+  it("blocks channel/account links, @handles, and domains without false positives", () => {
+    const policy = normalizeVideoDownloadPolicy({
+      ...DEFAULT_VIDEO_DOWNLOAD_POLICY,
+      blockedUrls: [
+        "youtube.com/@BlockedChannel",
+        "@bannedcreator",
+        "badsite.example.com",
+      ],
+    });
+
+    // Video from @BlockedChannel matched via uploaderUrl
+    const fromBlockedChannel = evaluateVideoPolicy(
+      {
+        url: "https://youtu.be/cleanVid123",
+        uploaderUrl: "https://www.youtube.com/@BlockedChannel",
+        title: "فيديو عادي",
+        stage: "full",
+      },
+      policy,
+    );
+    expect(fromBlockedChannel.allowed).toBe(false);
+    expect(fromBlockedChannel.policyType).toBe("url_blocked");
+
+    // Prefix-similar channel @BlockedChannel2 is NOT falsely blocked
+    const fromSimilarChannel = evaluateVideoPolicy(
+      {
+        url: "https://youtu.be/cleanVid123",
+        uploaderUrl: "https://www.youtube.com/@BlockedChannel2",
+        title: "فيديو عادي",
+        stage: "full",
+      },
+      policy,
+    );
+    expect(fromSimilarChannel.allowed).toBe(true);
+
+    // @handle matches TikTok URL path
+    const fromBannedHandle = evaluateVideoPolicy(
+      { url: "https://www.tiktok.com/@bannedcreator/video/7391234567890123456", stage: "url_only" },
+      policy,
+    );
+    expect(fromBannedHandle.allowed).toBe(false);
+
+    // Domain block matches subpaths
+    const fromBadDomain = evaluateVideoPolicy(
+      { url: "https://cdn.badsite.example.com/videos/clip.mp4", stage: "url_only" },
+      policy,
+    );
+    expect(fromBadDomain.allowed).toBe(false);
+  });
+
+  it("blocks multi-word Arabic and English sentences/phrases even in allowlist mode", () => {
+    const policy = normalizeVideoDownloadPolicy({
+      ...DEFAULT_VIDEO_DOWNLOAD_POLICY,
+      mode: "allowlist",
+      categories: {
+        ...DEFAULT_VIDEO_DOWNLOAD_POLICY.categories,
+        educational: true,
+      },
+      blockedPhrases: [
+        "مشهد محذوف من الفيلم",
+        "حفل 2026",
+        "official music video",
+      ],
+    });
+
+    // Matches Arabic sentence even with definite articles (ال) and dashes/punctuation
+    const arSentence = evaluateVideoPolicy(
+      {
+        url: "https://youtu.be/11",
+        title: "شرح شاهدوا المشهد المحذوف - من فيلم السهرة",
+        stage: "full",
+      },
+      policy,
+    );
+    expect(arSentence.allowed).toBe(false);
+    expect(arSentence.policyType).toBe("phrase_blocked");
+    expect(arSentence.matchedPhrase).toBe("مشهد محذوف من الفيلم");
+
+    // Mixed Arabic + number respects trailing numeric boundary
+    const wrongNumber = evaluateVideoPolicy(
+      {
+        url: "https://youtu.be/12",
+        title: "شرح درس حفل 20260 التعليمي",
+        stage: "full",
+      },
+      policy,
+    );
+    expect(wrongNumber.allowed).toBe(true);
+
+    const exactNumber = evaluateVideoPolicy(
+      {
+        url: "https://youtu.be/13",
+        title: "تغطية حفل 2026 الكامل",
+        stage: "full",
+      },
+      policy,
+    );
+    expect(exactNumber.allowed).toBe(false);
+    expect(exactNumber.policyType).toBe("phrase_blocked");
+
+    // English multi-word phrase
+    const enPhrase = evaluateVideoPolicy(
+      {
+        url: "https://youtu.be/14",
+        title: "New Track (Official Music Video) HD",
+        stage: "full",
+      },
+      policy,
+    );
+    expect(enPhrase.allowed).toBe(false);
+    expect(enPhrase.policyType).toBe("phrase_blocked");
+  });
+
   it("never weakens core Islamic content safety checks even if allowedKeywords includes a term", () => {
     const safety = checkContentSafety({
       url: "https://www.youtube.com/watch?v=999",
