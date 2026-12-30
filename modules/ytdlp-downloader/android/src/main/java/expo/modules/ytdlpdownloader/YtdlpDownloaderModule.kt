@@ -277,8 +277,8 @@ class YtdlpDownloaderModule : Module() {
       } catch (_: Throwable) {
         // Basic downloads without muxing/transcoding can still proceed
       }
-      maybeAutoUpdateYtdlp(appCtx)
       initialized = true
+      executor.execute { maybeAutoUpdateYtdlp(appCtx) }
     }
   }
 
@@ -297,17 +297,25 @@ class YtdlpDownloaderModule : Module() {
     return "instagram.com" in lower || "instagr.am" in lower
   }
 
+  private fun hasUsableCookies(cookieFile: File): Boolean {
+    return try {
+      cookieFile.exists() && cookieFile.length() > 16L
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
   private fun fetchInfoWithFallbacks(url: String, cookieFile: File) = try {
-    YoutubeDL.getInstance().getInfo(buildInfoRequest(url, null, cookieFile, clearCache = false))
+    YoutubeDL.getInstance().getInfo(buildInfoRequest(url, null, cookieFile, clearCache = false, useRemoteEjs = false))
   } catch (firstError: Throwable) {
     if (isYouTubeUrl(url)) {
       try {
         YoutubeDL.getInstance().getInfo(
-          buildInfoRequest(url, "youtube:player_client=android_vr", cookieFile, clearCache = true)
+          buildInfoRequest(url, "youtube:player_client=android_vr", cookieFile, clearCache = false, useRemoteEjs = false)
         )
       } catch (_: Throwable) {
         YoutubeDL.getInstance().getInfo(
-          buildInfoRequest(url, "youtube:player_client=mweb,tv_simply", cookieFile, clearCache = true)
+          buildInfoRequest(url, "youtube:player_client=mweb,tv_simply", cookieFile, clearCache = true, useRemoteEjs = true)
         )
       }
     } else {
@@ -319,17 +327,21 @@ class YtdlpDownloaderModule : Module() {
     url: String,
     extractorArgs: String?,
     cookieFile: File,
-    clearCache: Boolean
+    clearCache: Boolean,
+    useRemoteEjs: Boolean
   ): YoutubeDLRequest {
     return YoutubeDLRequest(url).apply {
       addOption("--no-playlist")
       addOption("--no-warnings")
-      addOption("--cookies", cookieFile.absolutePath)
-      addOption("--socket-timeout", "15")
+      addOption("--socket-timeout", "8")
+      addOption("--extractor-retries", "1")
+      if (hasUsableCookies(cookieFile)) {
+        addOption("--cookies", cookieFile.absolutePath)
+      }
       if (clearCache) {
         addOption("--rm-cache-dir")
       }
-      if (isYouTubeUrl(url)) {
+      if (useRemoteEjs && isYouTubeUrl(url)) {
         addOption("--remote-components", "ejs:github")
       }
       if (isTikTokUrl(url)) {
@@ -363,7 +375,7 @@ class YtdlpDownloaderModule : Module() {
     processId: String,
     cookieFile: File
   ) = try {
-    val req = buildDownloadRequest(url, quality, outputTemplate, null, cookieFile, clearCache = false)
+    val req = buildDownloadRequest(url, quality, outputTemplate, null, cookieFile, clearCache = false, useRemoteEjs = false)
     YoutubeDL.getInstance().execute(req, processId) { progress, etaInSeconds, line ->
       emitProgress(processId, progress, etaInSeconds, line)
     }
@@ -377,7 +389,8 @@ class YtdlpDownloaderModule : Module() {
           outputTemplate,
           "youtube:player_client=android_vr",
           cookieFile,
-          clearCache = true
+          clearCache = false,
+          useRemoteEjs = false
         )
         YoutubeDL.getInstance().execute(retryVr, processId) { progress, etaInSeconds, line ->
           emitProgress(processId, progress, etaInSeconds, line)
@@ -391,7 +404,8 @@ class YtdlpDownloaderModule : Module() {
             outputTemplate,
             "youtube:player_client=mweb,tv_simply",
             cookieFile,
-            clearCache = true
+            clearCache = false,
+            useRemoteEjs = true
           )
           YoutubeDL.getInstance().execute(retryMweb, processId) { progress, etaInSeconds, line ->
             emitProgress(processId, progress, etaInSeconds, line)
@@ -404,7 +418,8 @@ class YtdlpDownloaderModule : Module() {
             outputTemplate,
             "youtube:player_client=default,-ios",
             cookieFile,
-            clearCache = true
+            clearCache = true,
+            useRemoteEjs = true
           )
           YoutubeDL.getInstance().execute(retryCompat, processId) { progress, etaInSeconds, line ->
             emitProgress(processId, progress, etaInSeconds, line)
@@ -422,23 +437,30 @@ class YtdlpDownloaderModule : Module() {
     outputTemplate: String,
     extractorArgs: String?,
     cookieFile: File,
-    clearCache: Boolean
+    clearCache: Boolean,
+    useRemoteEjs: Boolean
   ): YoutubeDLRequest {
     return YoutubeDLRequest(url).apply {
       addOption("--no-playlist")
       addOption("--no-warnings")
       addOption("--no-mtime")
-      addOption("--cookies", cookieFile.absolutePath)
-      addOption("--socket-timeout", "20")
-      addOption("--retries", "3")
-      addOption("--fragment-retries", "3")
+      addOption("--socket-timeout", "10")
+      addOption("--extractor-retries", "1")
+      addOption("--retries", "2")
+      addOption("--fragment-retries", "2")
+      addOption("--concurrent-fragments", "8")
+      addOption("--http-chunk-size", "10M")
+      addOption("--buffer-size", "32K")
       addOption("--print", "after_move:filepath")
       addOption("-o", outputTemplate)
 
+      if (hasUsableCookies(cookieFile)) {
+        addOption("--cookies", cookieFile.absolutePath)
+      }
       if (clearCache) {
         addOption("--rm-cache-dir")
       }
-      if (isYouTubeUrl(url)) {
+      if (useRemoteEjs && isYouTubeUrl(url)) {
         addOption("--remote-components", "ejs:github")
       }
       if (isTikTokUrl(url)) {
@@ -447,14 +469,15 @@ class YtdlpDownloaderModule : Module() {
 
       when (quality) {
         "audio-mp3" -> {
+          addOption("-f", "bestaudio[ext=m4a]/bestaudio")
           addOption("-x")
           addOption("--audio-format", "mp3")
-          addOption("--audio-quality", "0")
+          addOption("--audio-quality", "5")
+          addOption("--postprocessor-args", "ffmpeg:-threads 0")
         }
         "audio-m4a" -> {
-          addOption("-x")
-          addOption("--audio-format", "m4a")
-          addOption("--audio-quality", "0")
+          // Download native M4A/AAC stream directly — zero FFmpeg re-encoding!
+          addOption("-f", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio")
         }
         "fallback-mp4" -> {
           addOption("-f", "18/best[ext=mp4]/best")

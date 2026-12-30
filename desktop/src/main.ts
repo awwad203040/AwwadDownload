@@ -208,19 +208,211 @@ function runCommandCapture(bin: string, args: string[], timeoutMs = 25_000): Pro
 
 function formatArgsForQuality(quality: string): string[] {
   if (quality === "audio-mp3") {
-    return ["-x", "--audio-format", "mp3", "--audio-quality", "0"];
+    return [
+      "-f",
+      "bestaudio[ext=m4a]/bestaudio",
+      "-x",
+      "--audio-format",
+      "mp3",
+      "--audio-quality",
+      "5",
+      "--postprocessor-args",
+      "ffmpeg:-threads 0",
+    ];
   }
   if (quality === "audio-m4a") {
-    return ["-x", "--audio-format", "m4a", "--audio-quality", "0"];
+    // Native M4A/AAC stream — zero FFmpeg re-encoding!
+    return ["-f", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio"];
   }
   if (quality === "best") {
     return ["-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b", "--merge-output-format", "mp4"];
   }
   const h = Number.parseInt(quality, 10);
   if (Number.isFinite(h) && h > 0) {
-    return ["-f", `bv*[height<=${h}][ext=mp4]+ba[ext=m4a]/b[height<=${h}][ext=mp4]/bv*[height<=${h}]+ba/b[height<=${h}]/b`, "--merge-output-format", "mp4"];
+    return [
+      "-f",
+      `bv*[height<=${h}][ext=mp4]+ba[ext=m4a]/b[height<=${h}][ext=mp4]/bv*[height<=${h}]+ba/b[height<=${h}]/b`,
+      "--merge-output-format",
+      "mp4",
+    ];
   }
   return ["-f", "bv*+ba/b", "--merge-output-format", "mp4"];
+}
+
+let cachedPcActivationOkAt = 0;
+
+function firstNonNull<T>(promises: Array<Promise<T | null>>): Promise<T | null> {
+  return new Promise((resolve) => {
+    if (promises.length === 0) {
+      resolve(null);
+      return;
+    }
+    let settled = false;
+    let remaining = promises.length;
+    for (const p of promises) {
+      p.then((val) => {
+        if (settled) return;
+        if (val !== null) {
+          settled = true;
+          resolve(val);
+          return;
+        }
+        remaining -= 1;
+        if (remaining === 0) resolve(null);
+      }).catch(() => {
+        if (settled) return;
+        remaining -= 1;
+        if (remaining === 0) resolve(null);
+      });
+    }
+  });
+}
+
+async function fetchDirectPlatformPreview(url: string): Promise<{
+  ok: boolean;
+  title?: string;
+  duration?: number | null;
+  thumbnail?: string;
+  uploader?: string;
+  uploaderUrl?: string;
+  platform?: string;
+  resolvedUrl?: string;
+  heights?: number[];
+  possiblySensitive?: boolean | null;
+  ageRestricted?: boolean | null;
+} | null> {
+  const plat = classifyPlatform(url);
+  try {
+    if (plat === "YouTube") {
+      const r = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`, {
+        signal: AbortSignal.timeout(2500),
+      });
+      if (!r.ok) return null;
+      const d = (await r.json()) as { title?: string; author_name?: string; author_url?: string; thumbnail_url?: string };
+      if (!d.title) return null;
+      return {
+        ok: true,
+        title: d.title,
+        uploader: d.author_name || "",
+        uploaderUrl: d.author_url,
+        thumbnail: d.thumbnail_url || "",
+        platform: "YouTube",
+        resolvedUrl: url,
+      };
+    }
+    if (plat === "TikTok") {
+      const r = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`, {
+        signal: AbortSignal.timeout(2800),
+      });
+      if (!r.ok) return null;
+      const j = (await r.json()) as {
+        code?: number;
+        data?: {
+          title?: string;
+          duration?: number;
+          cover?: string;
+          origin_cover?: string;
+          hdplay?: string;
+          nsfw?: boolean;
+          author?: { nickname?: string; unique_id?: string };
+        };
+      };
+      if (j.code !== 0 || !j.data) return null;
+      return {
+        ok: true,
+        title: j.data.title || "فيديو TikTok",
+        duration: typeof j.data.duration === "number" && j.data.duration > 0 ? j.data.duration : null,
+        thumbnail: j.data.cover || j.data.origin_cover || "",
+        uploader: j.data.author?.nickname || j.data.author?.unique_id || "",
+        uploaderUrl: j.data.author?.unique_id ? `https://www.tiktok.com/@${j.data.author.unique_id}` : undefined,
+        platform: "TikTok",
+        resolvedUrl: url,
+        heights: j.data.hdplay ? [1080, 720, 480] : [720, 480, 360],
+        ageRestricted: j.data.nsfw === true ? true : null,
+      };
+    }
+    if (plat === "X") {
+      const parsed = new URL(url);
+      const match = parsed.pathname.match(/\/([^/]+)\/status\/(\d+)/i);
+      if (!match) return null;
+      const r = await fetch(`https://api.fxtwitter.com/${match[1]}/status/${match[2]}`, {
+        signal: AbortSignal.timeout(2500),
+      });
+      if (!r.ok) return null;
+      const j = (await r.json()) as {
+        tweet?: {
+          text?: string;
+          possibly_sensitive?: boolean;
+          author?: { name?: string; screen_name?: string };
+          media?: { videos?: Array<{ thumbnail_url?: string; duration?: number; height?: number }> };
+        };
+      };
+      const t = j.tweet;
+      if (!t) return null;
+      const v = t.media?.videos?.[0];
+      return {
+        ok: true,
+        title: (t.text || "فيديو X").replace(/https?:\/\/t\.co\/\S+/g, "").trim() || "فيديو X",
+        duration: typeof v?.duration === "number" && v.duration > 0 ? v.duration : null,
+        thumbnail: v?.thumbnail_url || "",
+        uploader: t.author?.name || t.author?.screen_name || "",
+        uploaderUrl: t.author?.screen_name ? `https://x.com/${t.author.screen_name}` : undefined,
+        platform: "X",
+        resolvedUrl: url,
+        heights: typeof v?.height === "number" && v.height > 0 ? [v.height] : [],
+        possiblySensitive: t.possibly_sensitive === true ? true : null,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function checkPcActivationFast(deviceId: string): Promise<{ ok: boolean; error?: string }> {
+  if (Date.now() - cachedPcActivationOkAt < 30_000) {
+    // Verify silently in the background so revocation still takes effect promptly
+    void fetch(`${API_BASE_URL}/api/activation/status?deviceId=${encodeURIComponent(deviceId)}&_t=${Date.now()}`, {
+      signal: AbortSignal.timeout(4000),
+      cache: "no-store",
+    })
+      .then(async (r) => {
+        if (!r.ok) return;
+        const d = (await r.json()) as { enabled?: boolean; state?: { activated?: boolean } };
+        if (d.enabled && !d.state?.activated) cachedPcActivationOkAt = 0;
+        else cachedPcActivationOkAt = Date.now();
+      })
+      .catch(() => undefined);
+    return { ok: true };
+  }
+  try {
+    const actRes = await fetch(
+      `${API_BASE_URL}/api/activation/status?deviceId=${encodeURIComponent(deviceId)}&_t=${Date.now()}`,
+      { signal: AbortSignal.timeout(4500), cache: "no-store" },
+    );
+    if (!actRes.ok) {
+      return { ok: false, error: "تعذّر التحقق من تفعيل الجهاز. تأكد من الاتصال بالإنترنت." };
+    }
+    const actData = (await actRes.json()) as {
+      enabled?: boolean;
+      message?: string;
+      state?: { activated?: boolean; status?: string };
+    };
+    if (!actData.enabled || actData.state?.activated) {
+      cachedPcActivationOkAt = Date.now();
+      return { ok: true };
+    }
+    cachedPcActivationOkAt = 0;
+    return {
+      ok: false,
+      error:
+        actData.state?.status === "blocked"
+          ? "تم إيقاف هذا الجهاز من التحميل بواسطة الإدارة."
+          : actData.message || "يجب تسجيل رقم هاتفك والتفعيل عبر واتساب قبل التحميل.",
+    };
+  } catch {
+    return { ok: false, error: "تعذّر التحقق من تفعيل الجهاز. تأكد من الاتصال بالإنترنت." };
+  }
 }
 
 type OtaMeta = {
@@ -942,31 +1134,38 @@ ipcMain.handle("video:inspect", async (_e, rawUrl: string) => {
     return { ok: false, policyBlocked: true, error: urlPolicy.reason };
   }
 
-  // Fast cloud preview + redirect destination safety screening
+  // Fast parallel race: direct platform preview APIs vs Cloud Run /api/inspect
   try {
-    const cloudRes = await fetch(`${API_BASE_URL}/api/inspect?url=${encodeURIComponent(url)}`, {
-      signal: AbortSignal.timeout(5000),
-    });
-    if (cloudRes.ok) {
-      const data = (await cloudRes.json()) as {
-        ok?: boolean;
-        blocked?: boolean;
-        blockReason?: string;
-        policyBlocked?: boolean;
-        policyReason?: string;
-        title?: string;
-        description?: string;
-        duration?: number | null;
-        thumbnail?: string;
-        uploader?: string;
-        uploaderUrl?: string;
-        platform?: string;
-        resolvedUrl?: string;
-        heights?: number[];
-        isFamilyFriendly?: boolean | null;
-        possiblySensitive?: boolean | null;
-        ageRestricted?: boolean | null;
-      };
+    type InspectPayload = {
+      ok?: boolean;
+      blocked?: boolean;
+      blockReason?: string;
+      policyBlocked?: boolean;
+      policyReason?: string;
+      title?: string;
+      description?: string;
+      duration?: number | null;
+      thumbnail?: string;
+      uploader?: string;
+      uploaderUrl?: string;
+      platform?: string;
+      resolvedUrl?: string;
+      heights?: number[];
+      isFamilyFriendly?: boolean | null;
+      possiblySensitive?: boolean | null;
+      ageRestricted?: boolean | null;
+    };
+    const cloudPromise: Promise<InspectPayload | null> = fetch(
+      `${API_BASE_URL}/api/inspect?url=${encodeURIComponent(url)}`,
+      { signal: AbortSignal.timeout(3500) },
+    )
+      .then(async (r) => (r.ok ? ((await r.json()) as InspectPayload) : null))
+      .catch(() => null);
+    const data = await firstNonNull<InspectPayload>([
+      fetchDirectPlatformPreview(url),
+      cloudPromise,
+    ]);
+    if (data) {
       if (data.blocked) {
         return { ok: false, blocked: true, error: data.blockReason || INAPPROPRIATE_CONTENT_MESSAGE };
       }
@@ -1023,14 +1222,23 @@ ipcMain.handle("video:inspect", async (_e, rawUrl: string) => {
 
   // Fallback: local yt-dlp metadata inspection
   const settings = readLocalSettings();
-  const args = ["--dump-single-json", "--no-playlist", "--no-warnings", "--skip-download"];
+  const args = [
+    "--dump-single-json",
+    "--no-playlist",
+    "--no-warnings",
+    "--skip-download",
+    "--socket-timeout",
+    "8",
+    "--extractor-retries",
+    "1",
+  ];
   if (settings.browserCookies !== "none") {
     args.push("--cookies-from-browser", settings.browserCookies);
   }
   args.push(url);
 
   try {
-    const res = await runCommandCapture(getYtdlpPath(), args, 28_000);
+    const res = await runCommandCapture(getYtdlpPath(), args, 20_000);
     if (res.code !== 0) {
       return {
         ok: false,
@@ -1119,32 +1327,13 @@ ipcMain.handle(
     const liveConfig = await getLiveControlConfig();
     if (liveConfig.activationGate?.enabled) {
       const settingsCheck = readLocalSettings();
-      try {
-        const actRes = await fetch(
-          `${API_BASE_URL}/api/activation/status?deviceId=${encodeURIComponent(settingsCheck.deviceId)}&_t=${Date.now()}`,
-          { signal: AbortSignal.timeout(8000), cache: "no-store" },
-        );
-        if (actRes.ok) {
-          const actData = (await actRes.json()) as {
-            enabled?: boolean;
-            message?: string;
-            state?: { activated?: boolean; status?: string };
-          };
-          if (actData.enabled && !actData.state?.activated) {
-            return {
-              ok: false,
-              activationRequired: true,
-              error:
-                actData.state?.status === "blocked"
-                  ? "تم إيقاف هذا الجهاز من التحميل بواسطة الإدارة."
-                  : actData.message || "يجب تسجيل رقم هاتفك والتفعيل عبر واتساب قبل التحميل.",
-            };
-          }
-        } else {
-          return { ok: false, activationRequired: true, error: "تعذّر التحقق من تفعيل الجهاز. تأكد من الاتصال بالإنترنت." };
-        }
-      } catch {
-        return { ok: false, activationRequired: true, error: "تعذّر التحقق من تفعيل الجهاز. تأكد من الاتصال بالإنترنت." };
+      const actCheck = await checkPcActivationFast(settingsCheck.deviceId);
+      if (!actCheck.ok) {
+        return {
+          ok: false,
+          activationRequired: true,
+          error: actCheck.error || "يجب تسجيل رقم هاتفك والتفعيل عبر واتساب قبل التحميل.",
+        };
       }
     }
 
@@ -1168,103 +1357,134 @@ ipcMain.handle(
     const ffmpegDir = getFfmpegDir();
     const outTemplate = path.join(settings.downloadDir, "%(title).110B [%(id)s].%(ext)s");
 
-    const args: string[] = [
-      "--no-playlist",
-      "--newline",
-      "--no-warnings",
-      "--print",
-      "after_move:FINAL_PATH:%(filepath)s",
-      ...formatArgsForQuality(params.quality),
-      "-o",
-      outTemplate,
-    ];
-    if (ffmpegDir) {
-      args.push("--ffmpeg-location", ffmpegDir);
-    }
-    if (settings.browserCookies !== "none") {
-      args.push("--cookies-from-browser", settings.browserCookies);
-    }
-    args.push(params.url);
+    const buildArgs = (extraExtractorArgs?: string): string[] => {
+      const out: string[] = [
+        "--no-playlist",
+        "--newline",
+        "--no-warnings",
+        "--no-mtime",
+        "--socket-timeout",
+        "10",
+        "--extractor-retries",
+        "1",
+        "--retries",
+        "2",
+        "--fragment-retries",
+        "2",
+        "--concurrent-fragments",
+        "8",
+        "--http-chunk-size",
+        "10M",
+        "--buffer-size",
+        "32K",
+        "--print",
+        "after_move:FINAL_PATH:%(filepath)s",
+        ...formatArgsForQuality(params.quality),
+        "-o",
+        outTemplate,
+      ];
+      if (ffmpegDir) {
+        out.push("--ffmpeg-location", ffmpegDir);
+      }
+      if (settings.browserCookies !== "none") {
+        out.push("--cookies-from-browser", settings.browserCookies);
+      }
+      if (extraExtractorArgs) {
+        out.push("--extractor-args", extraExtractorArgs);
+      }
+      out.push(params.url);
+      return out;
+    };
+
+    const runOnce = (args: string[]) =>
+      new Promise<{ ok: boolean; code: number; finalPath: string; stderrBuf: string; spawnErr?: string }>((resolve) => {
+        const proc = spawn(getYtdlpPath(), args, { windowsHide: true });
+        activeDownloadProc = proc;
+        let finalPath = "";
+        let stderrBuf = "";
+
+        const handleLine = (line: string) => {
+          const trimmed = line.trim();
+          if (trimmed.startsWith("FINAL_PATH:")) {
+            finalPath = trimmed.slice("FINAL_PATH:".length).trim();
+            return;
+          }
+          const pctMatch = trimmed.match(/\[download\]\s+([\d.]+)%/);
+          if (pctMatch?.[1]) {
+            const pct = Math.min(99, Math.max(1, Math.round(Number(pctMatch[1]))));
+            mainWindow?.webContents.send("download:progress", { percent: pct, line: trimmed });
+          } else if (trimmed.includes("[ExtractAudio]")) {
+            mainWindow?.webContents.send("download:progress", { percent: 97, line: "جارٍ تحويل الصوت السريع إلى MP3..." });
+          } else if (trimmed.includes("[Merger]")) {
+            mainWindow?.webContents.send("download:progress", { percent: 97, line: "جارٍ الدمج والتجهيز النهائي..." });
+          }
+        };
+
+        proc.stdout?.on("data", (chunk) => {
+          for (const line of chunk.toString("utf8").split(/\r?\n/)) {
+            if (line) handleLine(line);
+          }
+        });
+        proc.stderr?.on("data", (chunk) => {
+          stderrBuf += chunk.toString("utf8");
+        });
+        proc.on("error", (err) => {
+          activeDownloadProc = null;
+          resolve({ ok: false, code: 1, finalPath: "", stderrBuf, spawnErr: err.message });
+        });
+        proc.on("close", (code) => {
+          activeDownloadProc = null;
+          resolve({ ok: code === 0, code: code ?? 1, finalPath, stderrBuf });
+        });
+      });
 
     activeDownloadCanceled = false;
-    return await new Promise((resolve) => {
-      const proc = spawn(getYtdlpPath(), args, { windowsHide: true });
-      activeDownloadProc = proc;
-      let finalPath = "";
-      let stderrBuf = "";
+    let attempt = await runOnce(buildArgs());
+    if (!attempt.ok && !activeDownloadCanceled && !attempt.spawnErr && classifyPlatform(params.url) === "YouTube") {
+      attempt = await runOnce(buildArgs("youtube:player_client=android_vr"));
+    }
 
-      const handleLine = (line: string) => {
-        const trimmed = line.trim();
-        if (trimmed.startsWith("FINAL_PATH:")) {
-          finalPath = trimmed.slice("FINAL_PATH:".length).trim();
-          return;
-        }
-        const pctMatch = trimmed.match(/\[download\]\s+([\d.]+)%/);
-        if (pctMatch?.[1]) {
-          const pct = Math.min(99, Math.max(1, Math.round(Number(pctMatch[1]))));
-          mainWindow?.webContents.send("download:progress", { percent: pct, line: trimmed });
-        } else if (trimmed.includes("[Merger]") || trimmed.includes("[ExtractAudio]")) {
-          mainWindow?.webContents.send("download:progress", { percent: 97, line: "جارٍ الدمج والتجهيز النهائي..." });
-        }
+    if (activeDownloadCanceled) {
+      return { ok: false, canceled: true, error: "تم إلغاء التحميل." };
+    }
+    if (attempt.spawnErr) {
+      return { ok: false, error: `تعذّر تشغيل محرك التحميل: ${attempt.spawnErr}` };
+    }
+    if (!attempt.ok) {
+      const cleanErr = attempt.stderrBuf.split(/\r?\n/).filter(Boolean).slice(-2).join(" · ");
+      return {
+        ok: false,
+        error: cleanErr
+          ? `تعذّر إكمال التحميل: ${cleanErr.slice(0, 180)}`
+          : "تعذّر إكمال التحميل. جرّب تحديث محرك التحميل أو تفعيل جلسة المتصفح.",
       };
+    }
 
-      proc.stdout?.on("data", (chunk) => {
-        for (const line of chunk.toString("utf8").split(/\r?\n/)) {
-          if (line) handleLine(line);
-        }
-      });
-      proc.stderr?.on("data", (chunk) => {
-        stderrBuf += chunk.toString("utf8");
-      });
-
-      proc.on("error", (err) => {
-        activeDownloadProc = null;
-        resolve({ ok: false, error: `تعذّر تشغيل محرك التحميل: ${err.message}` });
-      });
-
-      proc.on("close", (code) => {
-        activeDownloadProc = null;
-        if (activeDownloadCanceled) {
-          resolve({ ok: false, canceled: true, error: "تم إلغاء التحميل." });
-          return;
-        }
-        if (code !== 0) {
-          const cleanErr = stderrBuf.split(/\r?\n/).filter(Boolean).slice(-2).join(" · ");
-          resolve({
-            ok: false,
-            error: cleanErr
-              ? `تعذّر إكمال التحميل: ${cleanErr.slice(0, 180)}`
-              : "تعذّر إكمال التحميل. جرّب تحديث محرك التحميل أو تفعيل جلسة المتصفح.",
-          });
-          return;
-        }
-
-        let sizeBytes = 0;
-        if (finalPath && fs.existsSync(finalPath)) {
-          try {
-            sizeBytes = fs.statSync(finalPath).size;
-          } catch {
-            sizeBytes = 0;
-          }
-        }
-        const item: DownloadHistoryItem = {
-          id: `dl-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
-          title: params.title || (finalPath ? path.basename(finalPath) : "فيديو"),
-          sourceUrl: params.url,
-          platform: params.platform || classifyPlatform(params.url),
-          quality: params.quality,
-          filePath: finalPath || settings.downloadDir,
-          sizeBytes,
-          createdAt: new Date().toISOString(),
-          mediaKind: params.quality.startsWith("audio-") ? "audio" : "video",
-        };
-        const latest = readLocalSettings();
-        latest.history = [item, ...latest.history].slice(0, 120);
-        writeLocalSettings(latest);
-        mainWindow?.webContents.send("download:progress", { percent: 100, line: "اكتمل التحميل!" });
-        resolve({ ok: true, item, history: latest.history });
-      });
-    });
+    const finalPath = attempt.finalPath;
+    let sizeBytes = 0;
+    if (finalPath && fs.existsSync(finalPath)) {
+      try {
+        sizeBytes = fs.statSync(finalPath).size;
+      } catch {
+        sizeBytes = 0;
+      }
+    }
+    const item: DownloadHistoryItem = {
+      id: `dl-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
+      title: params.title || (finalPath ? path.basename(finalPath) : "فيديو"),
+      sourceUrl: params.url,
+      platform: params.platform || classifyPlatform(params.url),
+      quality: params.quality,
+      filePath: finalPath || settings.downloadDir,
+      sizeBytes,
+      createdAt: new Date().toISOString(),
+      mediaKind: params.quality.startsWith("audio-") ? "audio" : "video",
+    };
+    const latest = readLocalSettings();
+    latest.history = [item, ...latest.history].slice(0, 120);
+    writeLocalSettings(latest);
+    mainWindow?.webContents.send("download:progress", { percent: 100, line: "اكتمل التحميل!" });
+    return { ok: true, item, history: latest.history };
   },
 );
 

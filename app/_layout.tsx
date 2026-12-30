@@ -4,12 +4,13 @@ import { Stack, type ErrorBoundaryProps } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { ShareIntentProvider } from "expo-share-intent";
 import * as Updates from "expo-updates";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "react-native-reanimated";
-import { Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import "@/lib/_core/nativewind-pressable";
 import { isAdminEdition } from "@/lib/app-edition";
+import { stageAvailableUpdateSilently } from "@/lib/app-update";
 import { ThemeProvider } from "@/lib/theme-provider";
 import {
   SafeAreaFrameContext,
@@ -91,9 +92,30 @@ export default function RootLayout() {
   const [insets, setInsets] = useState<EdgeInsets>(initialInsets);
   const [frame, setFrame] = useState<Rect>(initialFrame);
 
+  const lastOtaCheckRef = useRef(0);
+
   // Initialize Manus runtime for cookie injection from parent container
   useEffect(() => {
     initManusRuntime();
+  }, []);
+
+  // Automatically check and stage OTA updates on launch and when returning to foreground
+  useEffect(() => {
+    if (Platform.OS === "web" || !Updates.isEnabled) return;
+    const runAutoOta = () => {
+      const nowMs = Date.now();
+      if (nowMs - lastOtaCheckRef.current < 5 * 60 * 1000) return;
+      lastOtaCheckRef.current = nowMs;
+      void stageAvailableUpdateSilently(Updates);
+    };
+    const timer = setTimeout(runAutoOta, 3000);
+    const sub = AppState.addEventListener("change", (next) => {
+      if (next === "active") runAutoOta();
+    });
+    return () => {
+      clearTimeout(timer);
+      sub.remove();
+    };
   }, []);
 
   const handleSafeAreaUpdate = useCallback((metrics: Metrics) => {

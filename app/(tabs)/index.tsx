@@ -154,6 +154,7 @@ export default function HomeScreen() {
   const operationLock = useRef(false);
   const activeProcessId = useRef<string | null>(null);
   const directDownloadHandle = useRef<DirectDownloadHandle | null>(null);
+  const lastActivationOkAt = useRef(0);
 
   const detectedPlatform = useMemo(() => classifyVideoUrl(url.trim()), [url]);
   const nativeAvailable = isOnDeviceDownloaderAvailable();
@@ -162,12 +163,20 @@ export default function HomeScreen() {
     const devId = explicitDevId || deviceId || (await getOrCreateDeviceId());
     if (devId && !deviceId) setDeviceId(devId);
     const res = await fetchDeviceActivationStatus(devId);
-    if (res.state) setActivationState(res.state);
+    if (res.state) {
+      setActivationState(res.state);
+      lastActivationOkAt.current = res.state.activated ? Date.now() : 0;
+    }
     return res;
   }, [deviceId]);
 
   const ensureDownloadActivated = useCallback(async (): Promise<boolean> => {
     if (!controlConfig.activationGate?.enabled) return true;
+    // Start download immediately if this device was recently verified as activated; refresh in background.
+    if (activationState?.activated && Date.now() - lastActivationOkAt.current < 30_000) {
+      void refreshActivationStatus();
+      return true;
+    }
     const res = await refreshActivationStatus();
     if (!res.enabled) return true;
     if (res.state?.activated) return true;
@@ -178,7 +187,7 @@ export default function HomeScreen() {
     );
     setStatusText("");
     return false;
-  }, [controlConfig.activationGate?.enabled, refreshActivationStatus]);
+  }, [activationState?.activated, controlConfig.activationGate?.enabled, refreshActivationStatus]);
 
   useEffect(() => {
     const unsub = subscribeAppControlConfig((cfg) => setControlConfig(cfg));
@@ -344,7 +353,7 @@ export default function HomeScreen() {
     setProgress(2);
     setErrorText("");
     setPolicyBlockedReason("");
-    setStatusText("يجري تحميل الفيديو على جهازك…");
+    setStatusText(isAudio ? "جارٍ بدء جلب الصوت بسرعة…" : "جارٍ بدء تحميل الفيديو بسرعة…");
 
     const recordId = processId;
     const initialRecord: DownloadRecord = {
@@ -367,7 +376,18 @@ export default function HomeScreen() {
         quality,
         outputDir: directory,
         processId,
-        onProgress: (pct, eta) => {
+        onProgress: (pct, eta, line) => {
+          const lowerLine = (line || "").toLowerCase();
+          if (lowerLine.includes("[extractaudio]") || lowerLine.includes("destination:") && lowerLine.includes(".mp3")) {
+            setProgress(97);
+            setStatusText("جارٍ تحويل الصوت السريع إلى MP3…");
+            return;
+          }
+          if (lowerLine.includes("[merger]") || lowerLine.includes("merging formats")) {
+            setProgress(97);
+            setStatusText("جارٍ دمج الفيديو والصوت…");
+            return;
+          }
           const rounded = Math.max(2, Math.min(99, Math.round(pct)));
           setProgress(rounded);
           const etaLabel = eta > 0 && Number.isFinite(eta) ? ` · متبقي ${Math.ceil(eta)}ث` : "";
