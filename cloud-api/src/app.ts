@@ -2792,10 +2792,11 @@ export function createCloudApiHandler(cfg: CloudApiConfig) {
           return;
         }
 
-        // Verified native-ABI-identical Android runtimes (no native modules, plugins, or SDK changes between apk-build-49 and apk-build-51)
+        // Verified JS-bridge-identical Android runtimes (same Expo module signatures, events, and SDK across apk-build-49..58)
         const COMPATIBLE_ANDROID_RUNTIMES = new Set([
           "d95ccbbe0187c08a24e604c4ef6d2b0eeffa7934",
           "dcf381f3e815c61247b76eb601e1f1d14f2b005d",
+          "8f3012a5c469b34255dc79be987551249c0ffd1b",
         ]);
         const isCompatibleRuntime = (manifestRv: string, requestedRv: string): boolean =>
           manifestRv === requestedRv ||
