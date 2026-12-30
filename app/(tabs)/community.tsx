@@ -255,74 +255,6 @@ export default function CommunityTabScreen() {
             )}
           </View>
 
-          {/* Support Inbox (Anonymous Device Thread) */}
-          <View style={s.card}>
-            <View style={s.cardHeader}>
-              <View style={s.cardTitleRow}>
-                <MaterialCommunityIcons name="message-text-outline" size={18} color={C.greenDark} />
-                <Text style={s.cardTitle}>صندوق التواصل مع الإدارة</Text>
-              </View>
-              {!!conversation?.unreadByUser && conversation.unreadByUser > 0 && (
-                <View style={s.unreadPill}>
-                  <Text style={s.unreadPillText}>{conversation.unreadByUser} رد جديد</Text>
-                </View>
-              )}
-            </View>
-            <Text style={s.helperText}>
-              أرسل استفسارك أو طلبك مباشرة دون الحاجة لتسجيل حساب، وسيصلك رد المسؤول على نفس هذا الجهاز مع إشعار فوري.
-            </Text>
-
-            {conversation && conversation.messages.length > 0 ? (
-              <View style={s.chatBox}>
-                {conversation.messages.slice(-20).map((m) => {
-                  const isAdmin = m.sender === "admin";
-                  return (
-                    <View
-                      key={m.id}
-                      style={[s.msgBubble, isAdmin ? s.msgBubbleAdmin : s.msgBubbleUser]}
-                    >
-                      <Text style={[s.msgSender, isAdmin && { color: C.greenDark }]}>
-                        {isAdmin ? "رد الإدارة" : "أنت"}
-                      </Text>
-                      <Text style={s.msgBody}>{m.text}</Text>
-                      <Text style={s.msgTime}>{formatShortTime(m.createdAt)}</Text>
-                    </View>
-                  );
-                })}
-              </View>
-            ) : (
-              <Text style={s.emptyNote}>لم ترسل أي رسائل بعد. اكتب رسالتك بالأسفل للتواصل مع المسؤول.</Text>
-            )}
-
-            <View style={s.composeRow}>
-              <TextInput
-                value={msgText}
-                onChangeText={setMsgText}
-                placeholder="اكتب رسالتك للإدارة هنا..."
-                placeholderTextColor="#8B9B97"
-                style={s.composeInput}
-                multiline
-                maxLength={800}
-                textAlign="right"
-              />
-              <Pressable
-                onPress={() => void handleSendMessage()}
-                disabled={sendingMsg || !msgText.trim()}
-                style={[s.sendBtn, (!msgText.trim() || sendingMsg) && { opacity: 0.55 }]}
-              >
-                {sendingMsg ? (
-                  <ActivityIndicator size="small" color={C.white} />
-                ) : (
-                  <>
-                    <MaterialCommunityIcons name="send" size={16} color={C.white} />
-                    <Text style={s.sendBtnText}>إرسال</Text>
-                  </>
-                )}
-              </Pressable>
-            </View>
-            {!!msgFeedback && <Text style={s.feedbackText}>{msgFeedback}</Text>}
-          </View>
-
           {/* Admin Entry Card (Only verified Admin can open the panel) */}
           <View style={s.adminCard}>
             <View style={s.cardTitleRow}>
@@ -370,6 +302,76 @@ export default function CommunityTabScreen() {
               </View>
             )}
           </View>
+
+          {/* Support Inbox — Visible ONLY to verified Admin inside app management */}
+          {adminSession && adminVerified && (
+            <View style={s.card}>
+              <View style={s.cardHeader}>
+                <View style={s.cardTitleRow}>
+                  <MaterialCommunityIcons name="message-text-outline" size={18} color={C.greenDark} />
+                  <Text style={s.cardTitle}>صندوق التواصل مع الإدارة</Text>
+                </View>
+                {!!conversation?.unreadByUser && conversation.unreadByUser > 0 && (
+                  <View style={s.unreadPill}>
+                    <Text style={s.unreadPillText}>{conversation.unreadByUser} رد جديد</Text>
+                  </View>
+                )}
+              </View>
+              <Text style={s.helperText}>
+                مخصّص للمسؤول فقط داخل إدارة التطبيق ولا يظهر للمستخدمين في الخارج.
+              </Text>
+
+              {conversation && conversation.messages.length > 0 ? (
+                <View style={s.chatBox}>
+                  {conversation.messages.slice(-20).map((m) => {
+                    const isAdmin = m.sender === "admin";
+                    return (
+                      <View
+                        key={m.id}
+                        style={[s.msgBubble, isAdmin ? s.msgBubbleAdmin : s.msgBubbleUser]}
+                      >
+                        <Text style={[s.msgSender, isAdmin && { color: C.greenDark }]}>
+                          {isAdmin ? "رد الإدارة" : "أنت"}
+                        </Text>
+                        <Text style={s.msgBody}>{m.text}</Text>
+                        <Text style={s.msgTime}>{formatShortTime(m.createdAt)}</Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : (
+                <Text style={s.emptyNote}>لم ترسل أي رسائل بعد. اكتب رسالتك بالأسفل للتواصل مع المسؤول.</Text>
+              )}
+
+              <View style={s.composeRow}>
+                <TextInput
+                  value={msgText}
+                  onChangeText={setMsgText}
+                  placeholder="اكتب رسالتك للإدارة هنا..."
+                  placeholderTextColor="#8B9B97"
+                  style={s.composeInput}
+                  multiline
+                  maxLength={800}
+                  textAlign="right"
+                />
+                <Pressable
+                  onPress={() => void handleSendMessage()}
+                  disabled={sendingMsg || !msgText.trim()}
+                  style={[s.sendBtn, (!msgText.trim() || sendingMsg) && { opacity: 0.55 }]}
+                >
+                  {sendingMsg ? (
+                    <ActivityIndicator size="small" color={C.white} />
+                  ) : (
+                    <>
+                      <MaterialCommunityIcons name="send" size={16} color={C.white} />
+                      <Text style={s.sendBtnText}>إرسال</Text>
+                    </>
+                  )}
+                </Pressable>
+              </View>
+              {!!msgFeedback && <Text style={s.feedbackText}>{msgFeedback}</Text>}
+            </View>
+          )}
         </ScrollView>
       </KeyboardAvoidingView>
 

@@ -400,20 +400,6 @@
             <div id="broadcastsList" style="display:flex;flex-direction:column;gap:8px"></div>
           </div>
 
-          <div class="card">
-            <div class="row-between">
-              <strong style="font-size:15px">صندوق التواصل مع الإدارة</strong>
-              <span id="deviceCodeChip" class="pill ok"></span>
-            </div>
-            <p class="muted">أرسل رسالتك مباشرة دون حساب أو تسجيل دخول، وسيصلك رد المسؤول على نفس هذا الكمبيوتر مع إشعار فوري.</p>
-            <div id="userChatList" class="chat-list"></div>
-            <div class="url-row">
-              <input id="userMsgInput" class="input" placeholder="اكتب رسالتك للإدارة هنا..." />
-              <button id="sendUserMsgBtn" class="btn btn-primary">إرسال</button>
-            </div>
-            <div id="userMsgFeedback" class="muted"></div>
-          </div>
-
           <!-- Admin Entry / Embedded Admin Control Panel -->
           <div class="card" id="adminEntryCard">
             <div class="row-between">
@@ -434,6 +420,21 @@
               </div>
               <div id="adminStatsGrid" class="stats-grid"></div>
               <div id="adminFeedback" class="ok-box" style="display:none"></div>
+            </div>
+
+            <!-- Support Inbox — Visible ONLY to verified Admin inside app management -->
+            <div class="card">
+              <div class="row-between">
+                <strong style="font-size:15px">صندوق التواصل مع الإدارة</strong>
+                <span id="deviceCodeChip" class="pill ok"></span>
+              </div>
+              <p class="muted">مخصّص للمسؤول فقط داخل إدارة التطبيق ولا يظهر للمستخدمين في الخارج.</p>
+              <div id="userChatList" class="chat-list"></div>
+              <div class="url-row">
+                <input id="userMsgInput" class="input" placeholder="اكتب رسالتك للإدارة هنا..." />
+                <button id="sendUserMsgBtn" class="btn btn-primary">إرسال</button>
+              </div>
+              <div id="userMsgFeedback" class="muted"></div>
             </div>
 
             <!-- Admin: Phone / WhatsApp Activation Gate -->
